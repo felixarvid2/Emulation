@@ -134,8 +134,11 @@ pub fn gb_step_render(handle: u64, now_ms: f64, buttons: u8, mut out: [u8]) -> u
     while y < 144u32 {
         let x = 0u32
         while x < 160u32 {
-            let shade = s.model.gb.pixel(x, y)
-            let rgb = palette_rgb(pal, shade)
+            let rgb = if s.model.gb.is_cgb() {
+                s.model.gb.rgb_pixel(x, y)
+            } else {
+                palette_rgb(pal, s.model.gb.pixel(x, y))
+            }
             let o = ((y * 160u32 + x).to_u64()) * 4u64
             out[o] = ((rgb >> 16u32) & 0xFFu32).to_u8()
             out[o + 1u64] = ((rgb >> 8u32) & 0xFFu32).to_u8()

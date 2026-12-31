@@ -1,6 +1,6 @@
 # BLOODBOY
 
-En Game Boy (DMG)‑emulator skriven i [Blood](https://blood.dev) med Blood UI som gränssnitt.
+En Game Boy (DMG)‑ och Game Boy Color (CGB)‑emulator skriven i [Blood](https://blood.dev) med Blood UI som gränssnitt.
 
 **Spela direkt i webbläsaren:** https://felixarvid2.github.io/Emulation/
 
@@ -8,7 +8,8 @@ En Game Boy (DMG)‑emulator skriven i [Blood](https://blood.dev) med Blood UI s
 
 ## Innehåll
 
-- **Kärna (`gb.blood`, `apu.blood`)** – DMG‑hårdvara i ren Blood: CPU (alla opcodes, CB‑prefix, HALT‑bugg, EI‑fördröjning, avbrott), minnesbuss, kassettstyrning MBC1/MBC2/MBC3/MBC5, PPU som ritar per scanline (bakgrund, fönster, sprites, prioritet, STAT/LYC), timer, joypad, serial och APU med fyra kanaler.
+- **Kärna (`gb.blood`, `apu.blood`)** – DMG‑ och CGB‑hårdvara i ren Blood: CPU (alla opcodes, CB‑prefix, HALT‑bugg, EI‑fördröjning, avbrott), minnesbuss, kassettstyrning MBC1/MBC2/MBC3/MBC5, PPU som ritar per scanline (bakgrund, fönster, sprites, prioritet, STAT/LYC), timer, joypad, serial och APU med fyra kanaler.
+- **Game Boy Color** – CGB‑ och CGB‑kompatibla patroner (flagga `0x80`/`0xC0`) startar i CGB‑läge: 15‑bitars färgpaletter (8 bakgrunds‑ och 8 spritepaletter via BGPI/BGPD och OBPI/OBPD), två VRAM‑bankar med tile‑attribut (palett, VRAM‑bank, X/Y‑flip, BG‑till‑OAM‑prioritet), åtta WRAM‑bankar (SVBK), HDMA/GDMA (FF51–FF55) och dubbel hastighet via KEY1/STOP. I webbläsaren visas CGB‑spelets egna färger och panelen visar `CGB-001` / `CGB COLOR` i stället för DMG‑paletterna.
 - **Gränssnitt (`ui.blood`, `web.blood`, `web/`)** – Blood UI ritar konsolen, knapparna och paletterna i WebAssembly via Bloods officiella `ui.web`. Webbläsarens `player.js` matar emulatorn per bildruta, ritar 160×144‑bilden på canvasen och skickar ljud till WebAudio.
 - **CLI (`cli.blood`)** – huvudlös körare för test‑ROM och skärmdumpar (PPM). Används av testkommandona nedan.
 
@@ -24,7 +25,7 @@ python3 -m http.server 3000 --directory web
 ```
 
 `web/` är en komplett statisk sida. `tobu.gb` laddas automatiskt från `web/roms/`.
-Knappen **LOAD ROM** eller att släppa en `.gb`‑fil på sidan laddar ett annat spel.
+Knappen **LOAD ROM** eller att släppa en `.gb`‑ eller `.gbc`‑fil på sidan laddar ett annat spel. CGB‑spel visas i sina egna färger; DMG‑spel använder den valda paletten.
 
 ### Spela
 
@@ -66,11 +67,13 @@ blood lint
 
 Kört i den här miljön:
 
-- `blood test --engine vm`: 21 enhetstester, alla gröna (CPU, PPU, timer, MBC, APU, EI;HALT).
+- `blood test --engine vm`: 27 enhetstester, alla gröna (CPU, PPU, timer, MBC, APU, EI;HALT samt CGB: detektering, VRAM/WRAM‑bankar, palett‑RAM, dubbel hastighet, CGB‑PPU och HDMA/GDMA).
 - Blargg `cpu_instrs.gb`: alla 11 deltester + `Passed`.
 - Blargg `instr_timing.gb`: `Passed`.
 - `dmg-acid2.gb`: 0 pixelfel mot referensbilden.
+- `cgb-acid2.gbc`: 0 pixelfel mot referensbilden (CGB‑paletter, tile‑attribut, spriteprioritet, master priority, 10‑spritgräns, 8×16‑sprites).
 - `tobu.gb` (Tobu Tobu Girl) och `2048.gb`: startar, ritar och spelar i både CLI och webbläsaren. Start, styrning, paus, återstart, palettbyte, ROM‑byte och ljudflöde är provat i förhandsvisningen.
+- µCity (`ucity.gbc`, CGB, MBC5): startar i dubbel hastighet, visar titel och meny och spelar i CLI och webbläsaren.
 - GitHub Pages: sidan bygger och publiceras automatiskt från `web/`.
 
 ## Kända begränsningar
@@ -79,7 +82,8 @@ Kört i den här miljön:
 - MBC3‑klockan (RTC) är inte emulerad och batteriminne sparas inte.
 - APU:n är fungerande men förenklad (fas och envelope räknas per ljudexempel, inte per cykel) och är inte lyssnad på av en människa i denna miljö.
 - Den inbyggda `web/`‑värden är Bloods `ui.web`‑host med Canvas 2D (WebGPU är avstängt så förhandsvisning fungerar utan GPU). Desktopfönster med native wgpu är inte byggt här eftersom wgpu‑native och Wayland/XCB‑paket saknas i miljön.
-- Sprites och bakgrund är pixelkorrekta för DMG (dmg‑acid2), men GBC‑läget (dubbel hastighet, färg) stöds inte.
+- CGB‑läget saknar RTC (MBC3‑klockan) och infraröd port. CGB‑starttillståndet sätts direkt i stället för via en boot‑ROM, och vissa timingdetaljer är förenklade (t.ex. OAM‑DMA‑fördröjning och låsning av palett‑RAM under mode 3).
+- Endast DMG‑ och CGB‑lägena finns; SGB (Super Game Boy) stöds inte.
 
 ## Filstruktur
 
@@ -101,3 +105,5 @@ Inga Nintendo‑ROM finns med. Standardrommen är hembryggda och öppna: se [rom
 
 - **Tobu Tobu Girl** av Tangram Games – MIT (kod) / CC BY 4.0 (grafik och musik)
 - **2048‑gb** av Sanqui m.fl. – öppen källkod, se credits
+
+CGB‑läget är testat med [cgb‑acid2](https://github.com/mattcurrie/cgb-acid2) (pixelperfekt) och [µCity](https://github.com/AntonioND/ucity) (start, meny och spel). Inga av dem ingår i repot.

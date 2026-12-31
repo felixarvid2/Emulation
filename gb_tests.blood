@@ -14,6 +14,20 @@ fn blank_gb() -> Gb {
     g
 }
 
+fn blank_cgb() -> Gb {
+    let rom: Vec<u8> = []
+    let i = 0u64
+    while i < 0x8000u64 { rom.push(0u8); i += 1u64 }
+    rom[0x143u64] = 0xC0u8
+    rom[0x147u64] = 0x00u8
+    rom[0x149u64] = 0x00u8
+    let g = Gb.from_rom(rom)
+    g.cpu.pc = 0x0100u16
+    g.cpu.sp = 0xFFFEu16
+    g.cpu.f = 0x00u8
+    g
+}
+
 fn Gb.poke(mut g: Gb, addr: u16, val: u8) {
     if addr < 0x8000u16 { g.rom[addr.to_u64()] = val } else { g.write8(addr, val) }
 }
@@ -470,3 +484,186 @@ test "ppu window" {
     assert g.pixel(20u32, 1u32) == 2u8
 }
 
+
+test "cgb header detection and boot registers" {
+    let g = blank_cgb()
+    assert g.is_cgb()
+    assert g.cpu.a == 0x11u8
+    assert g.cpu.e == 0x56u8
+    assert g.cpu.l == 0x0Du8
+    assert g.read8(0xFF4Du16) == 0x7Eu8
+    assert g.read8(0xFF4Fu16) == 0xFEu8
+    assert g.read8(0xFF70u16) == 0xF9u8
+    let d = blank_gb()
+    assert !d.is_cgb()
+    assert d.read8(0xFF4Fu16) == 0xFFu8
+    assert d.read8(0xFF70u16) == 0xFFu8
+    assert d.read8(0xFF68u16) == 0xFFu8
+    // 0x80 (CGB enhanced, DMG compatible) also selects CGB mode.
+    let rom: Vec<u8> = []
+    let i = 0u64
+    while i < 0x8000u64 { rom.push(0u8); i += 1u64 }
+    rom[0x143u64] = 0x80u8
+    let g2 = Gb.from_rom(rom)
+    assert g2.is_cgb()
+}
+
+test "cgb vram and wram banking" {
+    let g = blank_cgb()
+    g.write8(0xFF40u16, 0x00u8) // LCD off so VRAM is open
+    g.write8(0x8000u16, 0x11u8)
+    g.write8(0xFF4Fu16, 0x01u8)
+    assert g.read8(0xFF4Fu16) == 0xFFu8
+    g.write8(0x8000u16, 0x22u8)
+    g.write8(0xFF4Fu16, 0x00u8)
+    assert g.read8(0x8000u16) == 0x11u8
+    g.write8(0xFF4Fu16, 0x01u8)
+    assert g.read8(0x8000u16) == 0x22u8
+    g.write8(0xFF4Fu16, 0x00u8)
+    // WRAM: 0xC000 is bank 0, 0xD000 defaults to bank 1.
+    g.write8(0xD000u16, 0x0Bu8)
+    g.write8(0xFF70u16, 0x02u8)
+    assert g.read8(0xFF70u16) == 0xFAu8
+    g.write8(0xD000u16, 0x22u8)
+    g.write8(0xFF70u16, 0x07u8)
+    g.write8(0xD000u16, 0x77u8)
+    g.write8(0xFF70u16, 0x02u8)
+    assert g.read8(0xD000u16) == 0x22u8
+    assert g.read8(0xF000u16) == 0x22u8 // echo of D000
+    g.write8(0xFF70u16, 0x01u8)
+    assert g.read8(0xD000u16) == 0x0Bu8
+    g.write8(0xFF70u16, 0x00u8) // 0 selects bank 1
+    assert g.read8(0xFF70u16) == 0xF9u8
+    assert g.read8(0xD000u16) == 0x0Bu8
+    g.write8(0xC000u16, 0x55u8)
+    assert g.read8(0xC000u16) == 0x55u8
+    assert g.read8(0xE000u16) == 0x55u8
+    assert g.read8(0xD000u16) == 0x0Bu8
+}
+
+test "cgb palette ram auto increment" {
+    let g = blank_cgb()
+    g.write8(0xFF68u16, 0x80u8) // BG palette index 0, auto increment
+    g.write8(0xFF69u16, 0x1Fu8)
+    g.write8(0xFF69u16, 0x00u8)
+    g.write8(0xFF69u16, 0xE0u8)
+    g.write8(0xFF69u16, 0x03u8)
+    assert g.read8(0xFF68u16) == 0xC4u8
+    g.write8(0xFF68u16, 0x01u8)
+    assert g.read8(0xFF69u16) == 0x00u8
+    g.write8(0xFF68u16, 0x02u8)
+    assert g.read8(0xFF69u16) == 0xE0u8
+    g.write8(0xFF6Au16, 0xBFu8) // OBJ index 63, auto increment
+    g.write8(0xFF6Bu16, 0x7Fu8)
+    g.write8(0xFF6Bu16, 0x34u8) // wraps to index 0
+    g.write8(0xFF6Au16, 0x00u8) // stop auto at index 0
+    assert g.read8(0xFF6Bu16) == 0x34u8
+    g.write8(0xFF6Au16, 0x3Fu8)
+    assert g.read8(0xFF6Bu16) == 0x7Fu8
+}
+
+test "cgb double speed switch and timing" {
+    let g = blank_cgb()
+    g.rom[0x0100u64] = 0x10u8 // STOP
+    g.rom[0x0101u64] = 0x00u8
+    g.cpu.pc = 0x0100u16
+    g.write8(0xFF4Du16, 0x01u8)
+    assert g.read8(0xFF4Du16) == 0x7Fu8
+    let _ = g.step_instruction()
+    assert g.is_double_speed()
+    assert g.read8(0xFF4Du16) == 0xFEu8
+    // In double speed the PPU sees half the CPU dots, DIV counts every dot.
+    g.write8(0xFF40u16, 0x00u8)
+    g.write8(0xFF40u16, 0x91u8)
+    assert g.ly_value() == 0u8
+    let c0 = g.sys_counter
+    let d0 = g.ppu_dots
+    g.run_dots(16u32)
+    assert (g.sys_counter - c0) == 16u64
+    assert (g.ppu_dots - d0) == 8u16
+    // Switch back with an armed STOP.
+    g.cpu.pc = 0x0100u16
+    g.write8(0xFF4Du16, 0x01u8)
+    let _ = g.step_instruction()
+    assert !g.is_double_speed()
+    assert g.read8(0xFF4Du16) == 0x7Eu8
+    // STOP without arming does not change the speed.
+    g.cpu.pc = 0x0100u16
+    let _ = g.step_instruction()
+    assert !g.is_double_speed()
+}
+
+test "cgb ppu palette and tile attributes" {
+    let g = blank_cgb()
+    g.write8(0xFF40u16, 0x00u8)
+    // Tile 0: left four pixels color 1, right four pixels color 0.
+    let i = 0u64
+    while i < 8u64 { g.vram[i * 2u64] = 0xF0u8; g.vram[i * 2u64 + 1u64] = 0x00u8; i += 1u64 }
+    i = 0u64
+    while i < 1024u64 { g.vram[0x1800u64 + i] = 0x00u8; i += 1u64 }
+    // Bank 1 attributes: palette 1, no flip.
+    i = 0u64
+    while i < 1024u64 { g.vram[8192u64 + 0x1800u64 + i] = 0x01u8; i += 1u64 }
+    // BG palette 0: color 0 red, color 1 green. Palette 1: color 0 blue, color 1 yellow.
+    let pal: [u8; 16] = [0x1Fu8, 0x00u8, 0xE0u8, 0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x7Cu8, 0xFFu8, 0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8]
+    g.write8(0xFF68u16, 0x80u8)
+    let j = 0u64
+    while j < 16u64 { g.write8(0xFF69u16, pal[j]); j += 1u64 }
+    g.write8(0xFF40u16, 0x91u8)
+    g.run_dots(70224u32)
+    assert g.rgb_pixel(0u32, 0u32) == cgb_rgb(0xFFu8, 0x03u8)
+    assert g.rgb_pixel(4u32, 0u32) == cgb_rgb(0x00u8, 0x7Cu8)
+    // Horizontal flip (bit 5): left becomes the old right half.
+    g.write8(0xFF40u16, 0x00u8)
+    i = 0u64
+    while i < 1024u64 { g.vram[8192u64 + 0x1800u64 + i] = 0x21u8; i += 1u64 }
+    g.write8(0xFF40u16, 0x91u8)
+    g.run_dots(70224u32)
+    assert g.rgb_pixel(0u32, 0u32) == cgb_rgb(0x00u8, 0x7Cu8)
+    assert g.rgb_pixel(4u32, 0u32) == cgb_rgb(0xFFu8, 0x03u8)
+    // Palette 0 via attribute 0: left green, right red.
+    g.write8(0xFF40u16, 0x00u8)
+    i = 0u64
+    while i < 1024u64 { g.vram[8192u64 + 0x1800u64 + i] = 0x00u8; i += 1u64 }
+    g.write8(0xFF40u16, 0x91u8)
+    g.run_dots(70224u32)
+    assert g.rgb_pixel(0u32, 0u32) == cgb_rgb(0xE0u8, 0x03u8)
+    assert g.rgb_pixel(4u32, 0u32) == cgb_rgb(0x1Fu8, 0x00u8)
+}
+
+test "cgb gdma hdma and cancel" {
+    let g = blank_cgb()
+    g.write8(0xFF40u16, 0x00u8) // LCD off
+    let i = 0u64
+    while i < 64u64 { g.rom[0x0200u64 + i] = (0xA0u64 + i).to_u8(); i += 1u64 }
+    g.write8(0xFF4Fu16, 0x01u8) // VRAM bank 1
+    g.write8(0xFF51u16, 0x02u8)
+    g.write8(0xFF52u16, 0x00u8)
+    g.write8(0xFF53u16, 0x00u8)
+    g.write8(0xFF54u16, 0x00u8)
+    // GDMA, 2 blocks (bit 7 = 0, length-1 = 1).
+    g.write8(0xFF55u16, 0x01u8)
+    assert g.read8(0xFF55u16) == 0xFFu8
+    assert g.vram[8192u64] == 0xA0u8
+    assert g.vram[8192u64 + 31u64] == 0xBFu8
+    // HDMA, 2 blocks (bit 7 = 1): one block now, one after the next HBlank.
+    g.write8(0xFF51u16, 0x02u8)
+    g.write8(0xFF52u16, 0x20u8)
+    g.write8(0xFF53u16, 0x01u8)
+    g.write8(0xFF54u16, 0x00u8) // destination 0x8100
+    g.write8(0xFF55u16, 0x81u8)
+    assert g.read8(0xFF55u16) == 0x01u8
+    g.write8(0xFF40u16, 0x91u8)
+    g.run_dots(456u32) // HBlank of line 0 -> first block
+    assert g.vram[8192u64 + 0x100u64] == 0xC0u8
+    assert g.vram[8192u64 + 0x110u64] == 0x00u8
+    assert g.read8(0xFF55u16) == 0x00u8
+    g.run_dots(300u32) // HBlank of line 1 -> second block
+    assert g.vram[8192u64 + 0x110u64] == 0xD0u8
+    assert g.read8(0xFF55u16) == 0xFFu8
+    // Start a 4-block HDMA and cancel it: read back bit 7 set and new length.
+    g.write8(0xFF55u16, 0x83u8)
+    assert g.read8(0xFF55u16) == 0x03u8
+    g.write8(0xFF55u16, 0x02u8)
+    assert g.read8(0xFF55u16) == 0x82u8
+}

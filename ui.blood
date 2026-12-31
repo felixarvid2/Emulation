@@ -225,10 +225,14 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
     let st_hero_alt = v.style(ui.Style { color: .Some(c_text), font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD, ..ui.Font.body() } })
     let st_pal_name = v.style(ui.Style { color: .Some(c_accent_soft), font: ui.Font { size_pt: 9.5, face: ui.FACE_BOLD, letter_spacing: 1.0, ..ui.Font.body() } })
     let cur_pal = s.palette & 3u8
-    let b0 = palette_tile(mut v, 0u8, cur_pal)
-    let b1 = palette_tile(mut v, 1u8, cur_pal)
-    let b2 = palette_tile(mut v, 2u8, cur_pal)
-    let b3 = palette_tile(mut v, 3u8, cur_pal)
+    let cgb_mode = s.has_rom && s.gb.is_cgb()
+    let b0 = palette_tile(mut v, 0u8, cur_pal, cgb_mode)
+    let b1 = palette_tile(mut v, 1u8, cur_pal, cgb_mode)
+    let b2 = palette_tile(mut v, 2u8, cur_pal, cgb_mode)
+    let b3 = palette_tile(mut v, 3u8, cur_pal, cgb_mode)
+    let pal_label = if cgb_mode { "CGB COLOR" } else { palette_name(cur_pal) }
+    let model_label = if cgb_mode { "CGB-001" } else { "DMG-01" }
+    let spec_label = if cgb_mode { "160 × 144  ·  4.19 / 8.39 MHz" } else { "160 × 144  ·  4.19 MHz" }
 
     let pill_style = if s.has_rom && s.running { st_pill } else { st_pill_paused }
     let pill_text = if s.has_rom && s.running { st_pill_text } else { st_pill_text_dim }
@@ -263,7 +267,7 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
                             v.rect("pwr", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: st_led_on })
                             v.text("hint", "DOT MATRIX WITH STEREO SOUND", st_tag)
                         }
-                        v.text("model", "DMG-01", st_mono)
+                        v.text("model", model_label, st_mono)
                     }
                     v.row("bezel", ui.Box { w: .Fixed(492.0), h: .Fixed(444.0), style: st_bezel, pad: ui.Insets.all(6.0) }) { mut v =>
                         v.rect("screen", ui.Box { w: .Fixed(480.0), h: .Fixed(432.0), style: st_screen })
@@ -273,7 +277,7 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
                             v.text_box("mark", "BLOODBOY", ui.Sizing.Fixed { pt: 120.0 }, ui.Sizing.Fixed { pt: 26.0 }, st_hero_alt)
                             v.text("edition", "EDITION 01", st_mono)
                         }
-                        v.text("spec", "160 × 144  ·  4.19 MHz", st_mono)
+                        v.text("spec", spec_label, st_mono)
                     }
                 }
             }
@@ -299,21 +303,21 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
                         v.button_box("toggle", toggle_label, ui.Sizing.Fixed { pt: 200.0 }, ui.Sizing.Fixed { pt: 44.0 }, st_toggle, .TogglePause)
                         v.button_box("reset", "RESET", ui.Sizing.Fixed { pt: 112.0 }, ui.Sizing.Fixed { pt: 44.0 }, st_secondary, .Reset)
                     }
-                    v.button_box("load", "LOAD ROM  ·  .GB FILE", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 40.0 }, st_load, .LoadRom)
+                    v.button_box("load", "LOAD ROM  ·  .GB / .GBC", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 40.0 }, st_load, .LoadRom)
                 }
                 // palette
                 v.col("palette", ui.Box { w: .Fill, h: .Fixed(126.0), style: st_card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
                     v.row("pal_top", ui.Box { w: .Fill, h: .Fixed(12.0), justify: .SpaceBetween, align: .Center }) { mut v =>
                         v.text("cap", "PALETTE", st_over)
                         v.row("cur", ui.Box { w: .Hug, h: .Fixed(12.0), align: .Center, gap: 6.0 }) { mut v =>
-                            v.text("sel", palette_name(cur_pal), st_pal_name)
+                            v.text("sel", pal_label, st_pal_name)
                         }
                     }
                     v.row("tiles", ui.Box { w: .Fill, h: .Fixed(64.0), gap: 8.0 }) { mut v =>
-                        v.col("t0", b0, |mut v| { palette_tile_body(mut v, 0u8, cur_pal) })
-                        v.col("t1", b1, |mut v| { palette_tile_body(mut v, 1u8, cur_pal) })
-                        v.col("t2", b2, |mut v| { palette_tile_body(mut v, 2u8, cur_pal) })
-                        v.col("t3", b3, |mut v| { palette_tile_body(mut v, 3u8, cur_pal) })
+                        v.col("t0", b0, |mut v| { palette_tile_body(mut v, 0u8, cur_pal, cgb_mode) })
+                        v.col("t1", b1, |mut v| { palette_tile_body(mut v, 1u8, cur_pal, cgb_mode) })
+                        v.col("t2", b2, |mut v| { palette_tile_body(mut v, 2u8, cur_pal, cgb_mode) })
+                        v.col("t3", b3, |mut v| { palette_tile_body(mut v, 3u8, cur_pal, cgb_mode) })
                     }
                 }
                 // keyboard + credits
@@ -328,7 +332,7 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
                         key_group(mut v, "ENTER", "START", st_keycap, st_key_text, st_small)
                         key_group(mut v, "SHIFT", "SELECT", st_keycap, st_key_text, st_small)
                     }
-                    v.text_box("note", "Click the console, then use the keys. Drop a .gb file to play it.", .Fill, .Fixed(14.0), st_note)
+                    v.text_box("note", "Click the console, then use the keys. Drop a .gb or .gbc file to play it.", .Fill, .Fixed(14.0), st_note)
                     v.text_box("credit1", "DEFAULT ROM  ·  TOBU TOBU GIRL", .Fill, .Fixed(12.0), st_credit)
                     v.text_box("credit2", "Tangram Games  ·  MIT / CC BY 4.0", .Fill, .Fixed(12.0), st_credit)
                 }
@@ -337,8 +341,8 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
     }
 }
 
-fn palette_tile(mut v: ui.View<Msg>, idx: u8, current: u8) -> ui.Box {
-    let selected = idx == (current & 3u8)
+fn palette_tile(mut v: ui.View<Msg>, idx: u8, current: u8, cgb: bool) -> ui.Box {
+    let selected = !cgb && idx == (current & 3u8)
     let st = v.style(ui.Style {
         bg: .Some(srgb(if selected { 0x241519u32 } else { 0x1A1114u32 })),
         hover_bg: .Some(srgb(0x2A1A1Fu32)),
@@ -349,7 +353,7 @@ fn palette_tile(mut v: ui.View<Msg>, idx: u8, current: u8) -> ui.Box {
     ui.Box { w: ui.Sizing.Fixed { pt: 74.0 }, h: ui.Sizing.Fixed { pt: 64.0 }, style: st, pad: ui.Insets.all(8.0), gap: 5.0 }
 }
 
-fn palette_tile_body(mut v: ui.View<Msg>, idx: u8, current: u8) {
+fn palette_tile_body(mut v: ui.View<Msg>, idx: u8, current: u8, cgb: bool) {
     v.on_click(.SetPalette { idx: idx })
     v.row("sw", ui.Box { w: .Fill, h: .Fixed(18.0), gap: 3.0 }) { mut v =>
         let a = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(palette_rgb(idx, 0u8), 1.0)), radius: 3.0 })
@@ -361,7 +365,7 @@ fn palette_tile_body(mut v: ui.View<Msg>, idx: u8, current: u8) {
         v.rect("c", ui.Box { w: .Fill, h: .Fill, style: c })
         v.rect("d", ui.Box { w: .Fill, h: .Fill, style: d })
     }
-    let selected = idx == (current & 3u8)
+    let selected = !cgb && idx == (current & 3u8)
     let nm = v.style(ui.Style {
         color: .Some(srgb(if selected { 0xF6EAE5u32 } else { 0x8E7671u32 })),
         font: ui.Font { size_pt: 9.0, face: ui.FACE_BOLD, letter_spacing: 0.7, ..ui.Font.body() },

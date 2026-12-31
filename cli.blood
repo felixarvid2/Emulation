@@ -16,15 +16,23 @@ fn write_ppm(g: bloodboy.gb.Gb, path: str) needs { std.sys.Fs } fails { std.sys.
     let header = "P6\n160 144\n255\n"
     let hb = std.bytes.of_str(header)
     for b in hb { out.push(b) }
+    let color = g.is_cgb()
     let y = 0u32
     while y < 144u32 {
         let x = 0u32
         while x < 160u32 {
-            let s = g.pixel(x, y)
-            let v: u8 = if s == 0u8 { 255u8 } else if s == 1u8 { 170u8 } else if s == 2u8 { 85u8 } else { 0u8 }
-            out.push(v)
-            out.push(v)
-            out.push(v)
+            if color {
+                let rgb = g.rgb_pixel(x, y)
+                out.push(((rgb >> 16u32) & 0xFFu32).to_u8())
+                out.push(((rgb >> 8u32) & 0xFFu32).to_u8())
+                out.push((rgb & 0xFFu32).to_u8())
+            } else {
+                let s = g.pixel(x, y)
+                let v: u8 = if s == 0u8 { 255u8 } else if s == 1u8 { 170u8 } else if s == 2u8 { 85u8 } else { 0u8 }
+                out.push(v)
+                out.push(v)
+                out.push(v)
+            }
             x += 1u32
         }
         y += 1u32
@@ -51,7 +59,8 @@ pub fn main() -> u8 {
             max_frames = std.num.parse_u64(args[1]) ?? 5000u64
         }
         let g = bloodboy.gb.Gb.from_rom(bytes)
-        let _ = say("title: ${g.title}\n") ?? ()
+        let hw = if g.is_cgb() { "CGB" } else { "DMG" }
+        let _ = say("title: ${g.title}  hw: ${hw}\n") ?? ()
         let frames = 0u64
         let done = false
         while frames < max_frames && !done {
@@ -66,7 +75,8 @@ pub fn main() -> u8 {
             let _ = say(text) ?? ()
             let _ = say("\n--- end serial ---\n") ?? ()
         }
-        let _ = say("frames: ${frames}  pc: ${g.reg_pc()}  lcd_ly: ${g.ly_value()}  mode: ${g.mode()}\n") ?? ()
+        let spd = if g.is_double_speed() { "  speed: 2x" } else { "" }
+        let _ = say("frames: ${frames}  pc: ${g.reg_pc()}  lcd_ly: ${g.ly_value()}  mode: ${g.mode()}${spd}\n") ?? ()
         if args.len() >= 3u64 {
             write_ppm(g, args[2]) catch {
                 _ => {

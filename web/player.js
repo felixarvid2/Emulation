@@ -239,7 +239,7 @@ async function loadDefaultRom() {
     const el = document.getElementById('error')
     if (el) {
       el.hidden = false
-      el.textContent = 'Default ROM (roms/tobu.gb) not found. Use LOAD ROM to pick a .gb file.'
+      el.textContent = 'Default ROM (roms/tobu.gb) not found. Use LOAD ROM to pick a .gb or .gbc file.'
     }
   }
 }
