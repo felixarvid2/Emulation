@@ -2,6 +2,8 @@
 
 En Game Boy (DMG)‑emulator skriven i [Blood](https://blood.dev) med Blood UI som gränssnitt.
 
+**Spela direkt i webbläsaren:** https://felixarvid2.github.io/Emulation/
+
 ![BLOODBOY igång med Tobu Tobu Girl](docs/screenshot.png)
 
 ## Innehåll
@@ -11,6 +13,10 @@ En Game Boy (DMG)‑emulator skriven i [Blood](https://blood.dev) med Blood UI s
 - **CLI (`cli.blood`)** – huvudlös körare för test‑ROM och skärmdumpar (PPM). Används av testkommandona nedan.
 
 ## Kör webbversionen
+
+Sidan ligger på **https://felixarvid2.github.io/Emulation/** och publiceras automatiskt från `web/` av `.github/workflows/pages.yml` varje gång `main` uppdateras.
+
+Kör den lokalt i stället:
 
 ```sh
 python3 -m http.server 3000 --directory web
@@ -65,6 +71,7 @@ Kört i den här miljön:
 - Blargg `instr_timing.gb`: `Passed`.
 - `dmg-acid2.gb`: 0 pixelfel mot referensbilden.
 - `tobu.gb` (Tobu Tobu Girl) och `2048.gb`: startar, ritar och spelar i både CLI och webbläsaren. Start, styrning, paus, återstart, palettbyte, ROM‑byte och ljudflöde är provat i förhandsvisningen.
+- GitHub Pages: sidan bygger och publiceras automatiskt från `web/`.
 
 ## Kända begränsningar
 
@@ -85,6 +92,7 @@ Kört i den här miljön:
 | `web/index.html`, `web/player.js` | Webbvärd, canvas, tangentbord, ROM‑laddning, WebAudio |
 | `web/host.js`, `web/render.js`, ... | Bloods `ui.web`‑värd (0.0.29), med några små patchar markerade `BLOODBOY` |
 | `cli.blood` | Huvudlös körare |
+| `.github/workflows/pages.yml` | Publicerar `web/` till GitHub Pages |
 | `roms/`, `web/roms/` | Open source‑homebrew och credits |
 
 ## ROM och licenser
