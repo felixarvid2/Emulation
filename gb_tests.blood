@@ -667,3 +667,109 @@ test "cgb gdma hdma and cancel" {
     g.write8(0xFF55u16, 0x02u8)
     assert g.read8(0xFF55u16) == 0x82u8
 }
+
+fn blank_mbc3(ctype: u8) -> Gb {
+    let rom: Vec<u8> = []
+    let i = 0u64
+    while i < 0x8000u64 { rom.push(0u8); i += 1u64 }
+    rom[0x147u64] = ctype
+    rom[0x149u64] = 0x02u8
+    let g = Gb.from_rom(rom)
+    g.cpu.pc = 0x0100u16
+    g.cpu.sp = 0xFFFEu16
+    g.cpu.f = 0x00u8
+    g
+}
+
+test "mbc3 rtc ticks latches and halts" {
+    let g = blank_mbc3(0x10u8)
+    g.apu_on = false
+    g.write8(0xFF40u16, 0x00u8) // LCD off: only the RTC and timer run
+    assert g.has_rtc
+    g.write8(0x0000u16, 0x0Au8) // enable RAM/RTC
+    g.write8(0x4000u16, 0x08u8) // select seconds
+    // Not latched yet: all latched registers read as zero.
+    assert g.read8(0xA000u16) == 0u8
+    // Latch on the 0 -> 1 write to 0x6000.
+    g.write8(0x6000u16, 0x00u8)
+    g.write8(0x6000u16, 0x01u8)
+    assert g.read8(0xA000u16) == 0u8
+    // Advance one wall-clock second and latch again.
+    g.rtc_advance(4194304u32)
+    g.write8(0x6000u16, 0x00u8)
+    g.write8(0x6000u16, 0x01u8)
+    assert g.read8(0xA000u16) == 1u8
+    // Live register reads do not change until the next latch.
+    g.rtc_advance(4194304u32)
+    assert g.read8(0xA000u16) == 1u8
+    g.write8(0x6000u16, 0x00u8)
+    g.write8(0x6000u16, 0x01u8)
+    assert g.read8(0xA000u16) == 2u8
+    // Set 23:59:59 and roll over into day 1 without touching the latched view.
+    g.write8(0x4000u16, 0x08u8)
+    g.write8(0xA000u16, 59u8)
+    g.write8(0x4000u16, 0x09u8)
+    g.write8(0xA000u16, 59u8)
+    g.write8(0x4000u16, 0x0Au8)
+    g.write8(0xA000u16, 23u8)
+    g.rtc_advance(4194304u32)
+    g.write8(0x6000u16, 0x00u8)
+    g.write8(0x6000u16, 0x01u8)
+    g.write8(0x4000u16, 0x08u8)
+    assert g.read8(0xA000u16) == 0u8
+    g.write8(0x4000u16, 0x09u8)
+    assert g.read8(0xA000u16) == 0u8
+    g.write8(0x4000u16, 0x0Au8)
+    assert g.read8(0xA000u16) == 0u8
+    g.write8(0x4000u16, 0x0Bu8)
+    assert g.read8(0xA000u16) == 1u8
+    g.write8(0x4000u16, 0x0Cu8)
+    assert g.read8(0xA000u16) == 0u8
+    // Halt bit freezes the clock; clearing it resumes.
+    g.write8(0xA000u16, 0x40u8)
+    g.rtc_advance(8388608u32)
+    g.write8(0x6000u16, 0x00u8)
+    g.write8(0x6000u16, 0x01u8)
+    g.write8(0x4000u16, 0x08u8)
+    assert g.read8(0xA000u16) == 0u8
+    g.write8(0x4000u16, 0x0Cu8)
+    g.write8(0xA000u16, 0x00u8)
+    g.rtc_advance(4194304u32)
+    g.write8(0x6000u16, 0x00u8)
+    g.write8(0x6000u16, 0x01u8)
+    g.write8(0x4000u16, 0x08u8)
+    assert g.read8(0xA000u16) == 1u8
+    // Public register access for saving and restoring the clock.
+    assert g.rtc_enabled()
+    g.rtc_write(0u64, 30u8)
+    g.rtc_write(1u64, 45u8)
+    g.rtc_write(2u64, 12u8)
+    g.rtc_write(3u64, 0x34u8)
+    g.rtc_write(4u64, 0x81u8)
+    assert g.rtc_read(0u64) == 30u8
+    assert g.rtc_read(1u64) == 45u8
+    assert g.rtc_read(2u64) == 12u8
+    assert g.rtc_read(3u64) == 0x34u8
+    assert g.rtc_read(4u64) == 0x81u8
+    g.write8(0x4000u16, 0x0Bu8)
+    assert g.read8(0xA000u16) == 0x34u8
+    g.write8(0x4000u16, 0x0Cu8)
+    assert g.read8(0xA000u16) == 0x81u8
+}
+
+test "battery save ram access" {
+    let g = blank_mbc3(0x10u8)
+    assert g.has_battery_save()
+    assert g.save_size() == 0x2000u64
+    g.save_write(0x0123u64, 0xABu8)
+    g.save_write(0x1FFFu64, 0xCDu8)
+    assert g.save_read(0x0123u64) == 0xABu8
+    assert g.save_read(0x1FFFu64) == 0xCDu8
+    // Out-of-range access is ignored and reads back as zero.
+    g.save_write(0x2000u64, 0x55u8)
+    assert g.save_read(0x2000u64) == 0u8
+    // Plain ROM without RAM has no save.
+    let g2 = blank_gb()
+    assert !g2.has_battery_save()
+    assert g2.save_size() == 0u64
+}

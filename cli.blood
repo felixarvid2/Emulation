@@ -59,6 +59,27 @@ pub fn main() -> u8 {
             max_frames = std.num.parse_u64(args[1]) ?? 5000u64
         }
         let g = bloodboy.gb.Gb.from_rom(bytes)
+        // Battery save: use <rom>.sav next to the ROM file.
+        let sav_path = "${path}.sav"
+        let has_sav = g.has_battery_save() && g.save_size() > 0u64
+        if has_sav {
+            let sav = std.sys.Fs.read(sav_path) catch { _ => [] }
+            let si = 0u64
+            while si < sav.len() && si < g.save_size() {
+                g.save_write(si, sav[si])
+                si += 1u64
+            }
+        }
+        let rtc_path = "${path}.rtc"
+        let has_rtc_sav = g.rtc_enabled()
+        if has_rtc_sav {
+            let rtc_in = std.sys.Fs.read(rtc_path) catch { _ => [] }
+            let ri = 0u64
+            while ri < 5u64 && ri < rtc_in.len() {
+                g.rtc_write(ri, rtc_in[ri])
+                ri += 1u64
+            }
+        }
         let hw = if g.is_cgb() { "CGB" } else { "DMG" }
         let _ = say("title: ${g.title}  hw: ${hw}\n") ?? ()
         let frames = 0u64
@@ -77,6 +98,24 @@ pub fn main() -> u8 {
         }
         let spd = if g.is_double_speed() { "  speed: 2x" } else { "" }
         let _ = say("frames: ${frames}  pc: ${g.reg_pc()}  lcd_ly: ${g.ly_value()}  mode: ${g.mode()}${spd}\n") ?? ()
+        if has_sav {
+            let out: Vec<u8> = []
+            let si = 0u64
+            while si < g.save_size() {
+                out.push(g.save_read(si))
+                si += 1u64
+            }
+            let _ = std.sys.Fs.write(sav_path, out) catch { _ => () }
+        }
+        if has_rtc_sav {
+            let rtc_out: Vec<u8> = []
+            let ri = 0u64
+            while ri < 5u64 {
+                rtc_out.push(g.rtc_read(ri))
+                ri += 1u64
+            }
+            let _ = std.sys.Fs.write(rtc_path, rtc_out) catch { _ => () }
+        }
         if args.len() >= 3u64 {
             write_ppm(g, args[2]) catch {
                 _ => {

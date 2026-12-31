@@ -86,6 +86,50 @@
     z-index: 50;
   }
   #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* On-screen controls for phones and tablets. Hidden on desktop. */
+  #touch {
+    display: none;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 8px 14px calc(8px + env(safe-area-inset-bottom));
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    z-index: 40;
+    pointer-events: none;
+    touch-action: none;
+  }
+  body.touch-on #touch { display: flex; }
+  #touch .tgroup { display: grid; gap: 5px; pointer-events: auto; }
+  #touch .tpad {
+    grid-template-columns: repeat(3, 38px);
+    grid-template-rows: repeat(3, 38px);
+    grid-template-areas: ". up ." "left . right" ". down .";
+  }
+  #touch .tup { grid-area: up; }
+  #touch .tleft { grid-area: left; }
+  #touch .tright { grid-area: right; }
+  #touch .tdown { grid-area: down; }
+  #touch .tmid { grid-auto-flow: column; gap: 8px; align-items: end; }
+  #touch .tabs { grid-auto-flow: column; gap: 10px; align-items: end; }
+  #touch .tbtn {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    border: 1px solid #5a343c;
+    background: rgba(36, 22, 26, 0.92);
+    color: #f6eae5;
+    font: 700 12px/1 system-ui, sans-serif;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  #touch .tbtn.down, #touch .tbtn:active { background: #e5383b; border-color: #ff8a8e; color: #1e0408; }
+  #touch .tpill { width: 64px; height: 28px; font-size: 9px; letter-spacing: 0.6px; border-radius: 14px; }
+  #touch .tab { width: 48px; height: 48px; border-radius: 50%; font-size: 15px; }
 </style>
 </head>
 <body>
@@ -97,6 +141,22 @@
         <canvas id="game" width="160" height="144" aria-label="Game Boy screen"></canvas>
         <div id="access"></div>
       </div>
+    </div>
+  </div>
+  <div id="touch" aria-hidden="true">
+    <div class="tgroup tpad">
+      <button class="tbtn tup" data-bit="0x04" aria-label="Up" tabindex="-1">&#9650;</button>
+      <button class="tbtn tleft" data-bit="0x02" aria-label="Left" tabindex="-1">&#9664;</button>
+      <button class="tbtn tright" data-bit="0x01" aria-label="Right" tabindex="-1">&#9654;</button>
+      <button class="tbtn tdown" data-bit="0x08" aria-label="Down" tabindex="-1">&#9660;</button>
+    </div>
+    <div class="tgroup tmid">
+      <button class="tbtn tpill" data-bit="0x40" aria-label="Select" tabindex="-1">SELECT</button>
+      <button class="tbtn tpill" data-bit="0x80" aria-label="Start" tabindex="-1">START</button>
+    </div>
+    <div class="tgroup tabs">
+      <button class="tbtn tab" data-bit="0x20" aria-label="B" tabindex="-1">B</button>
+      <button class="tbtn tab" data-bit="0x10" aria-label="A" tabindex="-1">A</button>
     </div>
   </div>
   <span id="status" role="status"></span>

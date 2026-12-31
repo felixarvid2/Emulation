@@ -159,6 +159,89 @@ pub fn gb_audio_read(handle: u64, mut out: [i16]) -> u32 {
     s.model.gb.audio_drain(mut out)
 }
 
+/// True when the cartridge has a battery-backed save.
+@export("gb_has_battery")
+pub fn gb_has_battery(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.has_battery_save()
+}
+
+/// Size in bytes of the cartridge save RAM (0 when the cart has none).
+@export("gb_save_size")
+pub fn gb_save_size(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.save_size().to_u32()
+}
+
+/// Copy save RAM into `out`. Returns the number of bytes copied.
+@export("gb_save_read")
+pub fn gb_save_read(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = s.model.gb.save_size()
+    let cap = out.len()
+    let count = if n < cap { n } else { cap }
+    let i = 0u64
+    while i < count {
+        out[i] = s.model.gb.save_read(i)
+        i += 1u64
+    }
+    count.to_u32()
+}
+
+/// Restore save RAM from host data (e.g. localStorage).
+@export("gb_save_write")
+pub fn gb_save_write(handle: u64, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = s.model.gb.save_size()
+    let count = if data.len() < n { data.len() } else { n }
+    let i = 0u64
+    while i < count {
+        s.model.gb.save_write(i, data[i])
+        i += 1u64
+    }
+    true
+}
+
+/// True when the cartridge has an MBC3 real-time clock.
+@export("gb_rtc_enabled")
+pub fn gb_rtc_enabled(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.rtc_enabled()
+}
+
+/// Copy the 5 RTC registers (seconds, minutes, hours, day low, day high).
+@export("gb_rtc_read")
+pub fn gb_rtc_read(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() < 5u64 { return 0u32 }
+    let i = 0u64
+    while i < 5u64 {
+        out[i] = s.model.gb.rtc_read(i)
+        i += 1u64
+    }
+    5u32
+}
+
+/// Restore the 5 RTC registers from host storage.
+@export("gb_rtc_write")
+pub fn gb_rtc_write(handle: u64, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let count = if data.len() < 5u64 { data.len() } else { 5u64 }
+    let i = 0u64
+    while i < count {
+        s.model.gb.rtc_write(i, data[i])
+        i += 1u64
+    }
+    true
+}
+
 // ============================================================================
 // Surface readback, same ABI as tools/ui-preview/frame.blood in Blood 0.0.29
 // ============================================================================

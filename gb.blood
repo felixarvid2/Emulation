@@ -41,6 +41,13 @@ pub struct Gb {
     pub rtc_latch: u8 = 0u8
     pub has_battery: bool = false
     pub has_rtc: bool = false
+    rtc_s: u8 = 0u8
+    rtc_m: u8 = 0u8
+    rtc_h: u8 = 0u8
+    rtc_dl: u8 = 0u8
+    rtc_dh: u8 = 0u8
+    rtc_latched: [u8; 5] = [0u8; 5]
+    rtc_dots: u32 = 0u32
     pub title: str = ""
     pub cgb: bool = false
 
@@ -113,6 +120,8 @@ pub struct Gb {
 
     // ---- cpu ----
     pub cpu: Cpu = Cpu {}
+    cpu_ticking: bool = false
+    cpu_m_used: u32 = 0u32
 
     // ---- system ----
     sys_counter: u64 = 0u64
@@ -263,6 +272,8 @@ fn Gb.reset_regs(mut g: Gb) {
         g.cpu = Cpu { a: 0x01u8, f: 0xB0u8, b: 0x00u8, c: 0x13u8, d: 0x00u8, e: 0xD8u8, h: 0x01u8, l: 0x4Du8, sp: 0xFFFEu16, pc: 0x0100u16 }
     }
     g.sys_counter = 0u64
+    g.cpu_ticking = false
+    g.cpu_m_used = 0u32
     g.tima = 0u8
     g.tma = 0u8
     g.tac = 0u8
@@ -480,12 +491,51 @@ pub fn Gb.write8(mut g: Gb, addr: u16, val: u8) {
     g.ie_reg = val
 }
 
+/// Advance the MBC3 real-time clock by wall-clock dots (1 second = 4194304 dots).
+@overflow(wrap)
+fn Gb.rtc_advance(mut g: Gb, dots: u32) {
+    if !g.has_rtc { return }
+    if (g.rtc_dh & 0x40u8) != 0u8 { return }
+    g.rtc_dots += dots
+    while g.rtc_dots >= 4194304u32 {
+        g.rtc_dots -= 4194304u32
+        g.rtc_s += 1u8
+        if g.rtc_s >= 60u8 {
+            g.rtc_s = 0u8
+            g.rtc_m += 1u8
+            if g.rtc_m >= 60u8 {
+                g.rtc_m = 0u8
+                g.rtc_h += 1u8
+                if g.rtc_h >= 24u8 {
+                    g.rtc_h = 0u8
+                    let day = g.rtc_dl.to_u16() | ((g.rtc_dh & 1u8).to_u16() << 8u16)
+                    let nd = day + 1u16
+                    if nd > 511u16 {
+                        g.rtc_dl = 0u8
+                        g.rtc_dh = (g.rtc_dh & 0xFEu8) | 0x80u8
+                    } else {
+                        g.rtc_dl = (nd & 0xFFu16).to_u8()
+                        g.rtc_dh = (g.rtc_dh & 0xFEu8) | ((nd >> 8u16) & 1u16).to_u8()
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Gb.rtc_latch_now(mut g: Gb) {
+    g.rtc_latched[0] = g.rtc_s
+    g.rtc_latched[1] = g.rtc_m
+    g.rtc_latched[2] = g.rtc_h
+    g.rtc_latched[3] = g.rtc_dl
+    g.rtc_latched[4] = g.rtc_dh
+}
+
 @overflow(wrap)
 fn Gb.read_cart_ram(g: Gb, a: u32) -> u8 {
     if !g.ram_enabled { return 0xFFu8 }
     if g.mbc == .Mbc3 && g.rtc_select >= 0x08u8 {
-        // Real-time clock is not emulated; time registers read as zero, flags as zero.
-        if g.rtc_select == 0x0Cu8 { return 0u8 }
+        if g.rtc_select <= 0x0Cu8 { return g.rtc_latched[(g.rtc_select - 0x08u8).to_u64()] }
         return 0u8
     }
     if g.cart_ram.len() == 0u64 { return 0xFFu8 }
@@ -505,8 +555,19 @@ fn Gb.read_cart_ram(g: Gb, a: u32) -> u8 {
 
 @overflow(wrap)
 fn Gb.write_cart_ram(mut g: Gb, a: u32, val: u8) {
-    if !g.ram_enabled || g.cart_ram.len() == 0u64 { return }
-    if g.mbc == .Mbc3 && g.rtc_select >= 0x08u8 { return }
+    if !g.ram_enabled { return }
+    if g.mbc == .Mbc3 && g.rtc_select >= 0x08u8 {
+        match g.rtc_select {
+            0x08u8 => { g.rtc_s = val & 0x3Fu8 }
+            0x09u8 => { g.rtc_m = val & 0x3Fu8 }
+            0x0Au8 => { g.rtc_h = val & 0x1Fu8 }
+            0x0Bu8 => { g.rtc_dl = val }
+            0x0Cu8 => { g.rtc_dh = val & 0xC1u8 }
+            _ => {}
+        }
+        return
+    }
+    if g.cart_ram.len() == 0u64 { return }
     let bank: u32 = match g.mbc {
         .Mbc1 => if g.bank_mode == 1u8 && g.cart_ram.len() > 0x2000u64 { (g.ram_bank & 0x03u8).to_u32() } else { 0u32 },
         .Mbc3 => (g.ram_bank & 0x03u8).to_u32(),
@@ -570,7 +631,7 @@ fn Gb.write_mapper(mut g: Gb, a: u32, val: u8, addr: u16) {
                 let prev = g.rtc_latch & 1u8
                 g.rtc_latch = val & 1u8
                 if prev == 0u8 && (val & 1u8) == 1u8 {
-                    // Latch the clock here when a real RTC is present.
+                    g.rtc_latch_now()
                 }
             }
         }
@@ -982,6 +1043,7 @@ pub fn Gb.run_dots(mut g: Gb, dots: u32) {
         if (!fast || (i & 1u32) == 1u32) && g.lcd_on { g.ppu_tick() }
         i += 1u32
     }
+    g.rtc_advance(slow_dots)
     if g.apu_on { g.apu_advance(slow_dots) }
 }
 
@@ -1005,25 +1067,40 @@ pub fn Gb.step_instruction(mut g: Gb) -> u32 {
         }
         g.if_reg = g.if_reg & ((1u8 << bit) ^ 0x1Fu8)
         let pc = g.cpu.pc
+        // Interrupt dispatch: 5 M-cycles. Two internal cycles, then the two
+        // stack writes, then one internal cycle while PC is loaded.
+        g.cpu_ticking = true
+        g.cpu_m_used = 0u32
+        g.cpu_cycle()
+        g.cpu_cycle()
         g.push16(pc)
+        g.cpu_cycle()
+        g.cpu_ticking = false
+        g.cpu_m_used = 0u32
         g.cpu.pc = 0x40u16 + (bit.to_u16() << 3u16)
-        g.run_dots(20u32)
         return 20u32
     }
-    let op = g.read8(g.cpu.pc)
+    // Each opcode fetch and operand/memory access advances the machine by one
+    // M-cycle at the moment it happens, so timer and PPU see the same order as
+    // on hardware. Whatever cycles are left over run after the instruction.
+    g.cpu_ticking = true
+    g.cpu_m_used = 0u32
+    let op = g.bus_read(g.cpu.pc)
     if g.cpu.halt_bug {
         g.cpu.halt_bug = false
     } else {
         g.cpu.pc = g.cpu.pc.wrapping_add(1u16)
     }
     let m = g.exec(op)
+    g.cpu_ticking = false
     if g.cpu.ime_delay > 0u8 {
         g.cpu.ime_delay -= 1u8
         if g.cpu.ime_delay == 0u8 { g.cpu.ime = true }
     }
-    let dots = m << 2u32
-    g.run_dots(dots)
-    dots
+    let used = g.cpu_m_used
+    if m > used { g.run_dots((m - used) << 2u32) }
+    g.cpu_m_used = 0u32
+    m << 2u32
 }
 
 pub fn Gb.step(mut g: Gb) -> u32 {
@@ -1046,8 +1123,26 @@ pub fn Gb.run_frame(mut g: Gb) -> u32 {
 // CPU helpers
 // ===========================================================================
 
+/// One CPU M-cycle (4 dots) with no memory access.
+fn Gb.cpu_cycle(mut g: Gb) {
+    if g.cpu_ticking {
+        g.run_dots(4u32)
+        g.cpu_m_used += 1u32
+    }
+}
+
+fn Gb.bus_read(mut g: Gb, addr: u16) -> u8 {
+    g.cpu_cycle()
+    g.read8(addr)
+}
+
+fn Gb.bus_write(mut g: Gb, addr: u16, val: u8) {
+    g.cpu_cycle()
+    g.write8(addr, val)
+}
+
 fn Gb.fetch8(mut g: Gb) -> u8 {
-    let v = g.read8(g.cpu.pc)
+    let v = g.bus_read(g.cpu.pc)
     g.cpu.pc = g.cpu.pc.wrapping_add(1u16)
     v
 }
@@ -1106,7 +1201,7 @@ fn Gb.set_rp2(mut g: Gb, p: u8, v: u16) {
     }
 }
 
-fn Gb.get_r8(g: Gb, idx: u8) -> u8 {
+fn Gb.get_r8(mut g: Gb, idx: u8) -> u8 {
     match idx {
         0u8 => g.cpu.b
         1u8 => g.cpu.c
@@ -1114,7 +1209,7 @@ fn Gb.get_r8(g: Gb, idx: u8) -> u8 {
         3u8 => g.cpu.e
         4u8 => g.cpu.h
         5u8 => g.cpu.l
-        6u8 => g.read8(g.get_hl())
+        6u8 => g.bus_read(g.get_hl())
         _ => g.cpu.a
     }
 }
@@ -1127,7 +1222,7 @@ fn Gb.set_r8(mut g: Gb, idx: u8, v: u8) {
         3u8 => { g.cpu.e = v }
         4u8 => { g.cpu.h = v }
         5u8 => { g.cpu.l = v }
-        6u8 => g.write8(g.get_hl(), v)
+        6u8 => g.bus_write(g.get_hl(), v)
         _ => { g.cpu.a = v }
     }
 }
@@ -1135,16 +1230,16 @@ fn Gb.set_r8(mut g: Gb, idx: u8, v: u8) {
 @overflow(wrap)
 fn Gb.push16(mut g: Gb, v: u16) {
     g.cpu.sp = g.cpu.sp.wrapping_sub(1u16)
-    g.write8(g.cpu.sp, (v >> 8u16).to_u8())
+    g.bus_write(g.cpu.sp, (v >> 8u16).to_u8())
     g.cpu.sp = g.cpu.sp.wrapping_sub(1u16)
-    g.write8(g.cpu.sp, v.to_u8())
+    g.bus_write(g.cpu.sp, v.to_u8())
 }
 
 @overflow(wrap)
 fn Gb.pop16(mut g: Gb) -> u16 {
-    let lo = g.read8(g.cpu.sp).to_u16()
+    let lo = g.bus_read(g.cpu.sp).to_u16()
     g.cpu.sp = g.cpu.sp.wrapping_add(1u16)
-    let hi = g.read8(g.cpu.sp).to_u16()
+    let hi = g.bus_read(g.cpu.sp).to_u16()
     g.cpu.sp = g.cpu.sp.wrapping_add(1u16)
     (hi << 8u16) | lo
 }
@@ -1249,8 +1344,8 @@ fn Gb.exec(mut g: Gb, op: u8) -> u32 {
             if y == 0u8 { return 1u32 } // NOP
             if y == 1u8 { // LD (a16),SP
                 let addr = g.fetch16()
-                g.write8(addr, g.cpu.sp.to_u8())
-                g.write8(addr.wrapping_add(1u16), (g.cpu.sp >> 8u16).to_u8())
+                g.bus_write(addr, g.cpu.sp.to_u8())
+                g.bus_write(addr.wrapping_add(1u16), (g.cpu.sp >> 8u16).to_u8())
                 return 5u32
             }
             if y == 2u8 { // STOP (consume the padding byte)
@@ -1292,32 +1387,32 @@ fn Gb.exec(mut g: Gb, op: u8) -> u32 {
                 // LD (BC),A  LD (DE),A  LD (HL+),A  LD (HL-),A
                 let a = g.cpu.a
                 if p == 0u8 {
-                    g.write8(g.get_bc(), a)
+                    g.bus_write(g.get_bc(), a)
                 } else if p == 1u8 {
-                    g.write8(g.get_de(), a)
+                    g.bus_write(g.get_de(), a)
                 } else if p == 2u8 {
                     let hl = g.get_hl()
-                    g.write8(hl, a)
+                    g.bus_write(hl, a)
                     g.set_hl(hl.wrapping_add(1u16))
                 } else {
                     let hl = g.get_hl()
-                    g.write8(hl, a)
+                    g.bus_write(hl, a)
                     g.set_hl(hl.wrapping_sub(1u16))
                 }
                 return 2u32
             }
             // LD A,(BC)  LD A,(DE)  LD A,(HL+)  LD A,(HL-)
             if p == 0u8 {
-                g.cpu.a = g.read8(g.get_bc())
+                g.cpu.a = g.bus_read(g.get_bc())
             } else if p == 1u8 {
-                g.cpu.a = g.read8(g.get_de())
+                g.cpu.a = g.bus_read(g.get_de())
             } else if p == 2u8 {
                 let hl = g.get_hl()
-                g.cpu.a = g.read8(hl)
+                g.cpu.a = g.bus_read(hl)
                 g.set_hl(hl.wrapping_add(1u16))
             } else {
                 let hl = g.get_hl()
-                g.cpu.a = g.read8(hl)
+                g.cpu.a = g.bus_read(hl)
                 g.set_hl(hl.wrapping_sub(1u16))
             }
             return 2u32
@@ -1414,15 +1509,17 @@ fn Gb.exec(mut g: Gb, op: u8) -> u32 {
     if z == 0u8 {
         if y < 4u8 { // RET cc
             if g.cond(y) {
+                g.cpu_cycle()
                 let addr = g.pop16()
                 g.cpu.pc = addr
+                g.cpu_cycle()
                 return 5u32
             }
             return 2u32
         }
         if y == 4u8 { // LDH (a8),A
             let off = g.fetch8().to_u16()
-            g.write8(0xFF00u16 | off, g.cpu.a)
+            g.bus_write(0xFF00u16 | off, g.cpu.a)
             return 3u32
         }
         if y == 5u8 { // ADD SP,r8
@@ -1434,7 +1531,7 @@ fn Gb.exec(mut g: Gb, op: u8) -> u32 {
         }
         if y == 6u8 { // LDH A,(a8)
             let off = g.fetch8().to_u16()
-            g.cpu.a = g.read8(0xFF00u16 | off)
+            g.cpu.a = g.bus_read(0xFF00u16 | off)
             return 3u32
         }
         // LD HL,SP+r8
@@ -1480,21 +1577,21 @@ fn Gb.exec(mut g: Gb, op: u8) -> u32 {
             return 3u32
         }
         if y == 4u8 { // LD (C),A
-            g.write8(0xFF00u16 | g.cpu.c.to_u16(), g.cpu.a)
+            g.bus_write(0xFF00u16 | g.cpu.c.to_u16(), g.cpu.a)
             return 2u32
         }
         if y == 5u8 { // LD (a16),A
             let addr = g.fetch16()
-            g.write8(addr, g.cpu.a)
+            g.bus_write(addr, g.cpu.a)
             return 4u32
         }
         if y == 6u8 { // LD A,(C)
-            g.cpu.a = g.read8(0xFF00u16 | g.cpu.c.to_u16())
+            g.cpu.a = g.bus_read(0xFF00u16 | g.cpu.c.to_u16())
             return 2u32
         }
         // LD A,(a16)
         let addr = g.fetch16()
-        g.cpu.a = g.read8(addr)
+        g.cpu.a = g.bus_read(addr)
         return 4u32
     }
     if z == 3u8 {
@@ -1521,6 +1618,7 @@ fn Gb.exec(mut g: Gb, op: u8) -> u32 {
         if y < 4u8 { // CALL cc,a16
             let addr = g.fetch16()
             if g.cond(y) {
+                g.cpu_cycle()
                 let pc = g.cpu.pc
                 g.push16(pc)
                 g.cpu.pc = addr
@@ -1533,11 +1631,13 @@ fn Gb.exec(mut g: Gb, op: u8) -> u32 {
     if z == 5u8 {
         if q == 0u8 { // PUSH rr
             let v = g.get_rp2(p)
+            g.cpu_cycle()
             g.push16(v)
             return 4u32
         }
         if y == 1u8 { // CALL a16
             let addr = g.fetch16()
+            g.cpu_cycle()
             let pc = g.cpu.pc
             g.push16(pc)
             g.cpu.pc = addr
@@ -1552,6 +1652,7 @@ fn Gb.exec(mut g: Gb, op: u8) -> u32 {
     }
     // RST y*8
     let pc = g.cpu.pc
+    g.cpu_cycle()
     g.push16(pc)
     g.cpu.pc = y.to_u16() * 8u16
     4u32
@@ -1991,6 +2092,40 @@ pub fn Gb.is_cgb(g: Gb) -> bool { g.cgb }
 pub fn Gb.is_double_speed(g: Gb) -> bool { g.double_speed }
 
 pub fn Gb.fb_len() -> u64 { FB_LEN }
+
+/// Battery-backed cartridge RAM access for save files and browser storage.
+pub fn Gb.has_battery_save(g: Gb) -> bool { g.has_battery }
+pub fn Gb.save_size(g: Gb) -> u64 { g.cart_ram.len() }
+pub fn Gb.save_read(g: Gb, offset: u64) -> u8 {
+    if offset < g.cart_ram.len() { g.cart_ram[offset] } else { 0u8 }
+}
+pub fn Gb.save_write(mut g: Gb, offset: u64, val: u8) {
+    if offset < g.cart_ram.len() { g.cart_ram[offset] = val }
+}
+
+/// MBC3 real-time clock access for persisting time between sessions.
+pub fn Gb.rtc_enabled(g: Gb) -> bool { g.has_rtc }
+pub fn Gb.rtc_read(g: Gb, offset: u64) -> u8 {
+    match offset {
+        0u64 => g.rtc_s
+        1u64 => g.rtc_m
+        2u64 => g.rtc_h
+        3u64 => g.rtc_dl
+        4u64 => g.rtc_dh
+        _ => 0u8
+    }
+}
+pub fn Gb.rtc_write(mut g: Gb, offset: u64, val: u8) {
+    match offset {
+        0u64 => { g.rtc_s = val & 0x3Fu8 }
+        1u64 => { g.rtc_m = val & 0x3Fu8 }
+        2u64 => { g.rtc_h = val & 0x1Fu8 }
+        3u64 => { g.rtc_dl = val }
+        4u64 => { g.rtc_dh = val & 0xC1u8 }
+        _ => {}
+    }
+    g.rtc_latch_now()
+}
 
 pub fn Gb.vram_read(g: Gb, offset: u64) -> u8 {
     if offset < 8192u64 { g.vram[offset] } else { 0u8 }

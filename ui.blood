@@ -247,8 +247,9 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
     let title_style = if s.has_rom { st_title } else { st_title_dim }
     let fname = std.text.from_utf8(s.rom_file_bytes) ?? ""
     let rom_file = if fname.is_empty() { "tobu.gb" } else { fname }
+    let save_label = if s.has_rom && s.gb.has_battery_save() { "  ·  BATTERY" } else { "" }
     let subtext = if s.has_rom {
-        "${rom_file}  ·  ${mapper_name(s.gb)}"
+        "${rom_file}  ·  ${mapper_name(s.gb)}${save_label}"
     } else {
         "Loading tobu.gb ..."
     }
