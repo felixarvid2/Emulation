@@ -1,0 +1,379 @@
+/// Blood UI view and state for BLOODBOY, a Game Boy (DMG) emulator.
+/// The same Model drives the Wasm web build (web.blood) and the native entry (main.blood).
+namespace bloodboy.app
+
+@derive(Copy, Eq) pub enum Msg {
+    TogglePause
+    Reset
+    LoadRom
+    SetPalette { idx: u8 }
+}
+
+pub struct Model {
+    pub gb: bloodboy.gb.Gb = bloodboy.gb.Gb {}
+    pub has_rom: bool = false
+    pub running: bool = true
+    pub palette: u8 = 0u8
+    pub load_request: u32 = 0u32
+    pub rom_file_bytes: Vec<u8> = []
+    pub last_ms: f64 = -1.0
+    pub acc_dots: f64 = 0.0
+    pub drawn_frame: u64 = 0u64
+}
+
+/// RGB for one framebuffer shade (0 = lightest, 3 = darkest) in a palette.
+pub fn palette_rgb(pal: u8, shade: u8) -> u32 {
+    match pal & 3u8 {
+        0u8 => match shade {
+            0u8 => 0xFFF1ECu32
+            1u8 => 0xE8555Au32
+            2u8 => 0x9E0B1Eu32
+            _ => 0x1E0408u32
+        }
+        1u8 => match shade {
+            0u8 => 0xE0F8D0u32
+            1u8 => 0x88C070u32
+            2u8 => 0x346856u32
+            _ => 0x081820u32
+        }
+        2u8 => match shade {
+            0u8 => 0xC4CFA1u32
+            1u8 => 0x8B956Du32
+            2u8 => 0x4D533Cu32
+            _ => 0x1F1F1Fu32
+        }
+        _ => match shade {
+            0u8 => 0xF4F4F0u32
+            1u8 => 0xB9B9B2u32
+            2u8 => 0x6E6E68u32
+            _ => 0x141414u32
+        }
+    }
+}
+
+pub fn palette_name(pal: u8) -> str {
+    match pal & 3u8 {
+        0u8 => "BLOOD"
+        1u8 => "DMG"
+        2u8 => "POCKET"
+        _ => "NOIR"
+    }
+}
+
+fn mapper_name(g: bloodboy.gb.Gb) -> str {
+    match g.mbc {
+        .None => "ROM ONLY"
+        .Mbc1 => "MBC1"
+        .Mbc2 => "MBC2"
+        .Mbc3 => "MBC3"
+        .Mbc5 => "MBC5"
+    }
+}
+
+fn srgb(hex: u32) -> ui.Color {
+    ui.Color.from_rgb(hex, 1.0)
+}
+
+fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .TogglePause => {
+            if s.has_rom { s.running = !s.running }
+        }
+        .Reset => {
+            if s.has_rom {
+                s.gb.reset()
+                s.running = true
+                s.acc_dots = 0.0
+            }
+        }
+        .LoadRom => {
+            s.load_request += 1u32
+        }
+        .SetPalette { idx } => {
+            s.palette = idx & 3u8
+        }
+    }
+    move cmds
+}
+
+fn draw(s: Model, mut v: ui.View<Msg>) {
+    let c_bg = srgb(0x090608u32)
+    let c_bg_top = srgb(0x150B0Eu32)
+    let c_text = srgb(0xF6EAE5u32)
+    let c_muted = srgb(0xA98F8Au32)
+    let c_faint = srgb(0x745B57u32)
+    let c_accent = srgb(0xE5383Bu32)
+    let c_accent_soft = srgb(0xFF8A8Eu32)
+    let c_line = srgb(0x2D1B20u32)
+    let c_console = srgb(0x170E11u32)
+    let c_console_edge = srgb(0x3A2228u32)
+    let c_card = srgb(0x120C0Eu32)
+    let c_bezel = srgb(0x0C0709u32)
+
+    let f_hero = ui.Font { size_pt: 30.0, face: ui.FACE_BOLD, ..ui.Font.body() }
+    let f_tag = ui.Font { size_pt: 10.0, face: ui.FACE_SEMIBOLD, letter_spacing: 1.2, ..ui.Font.body() }
+    let f_over = ui.Font { size_pt: 9.5, face: ui.FACE_BOLD, letter_spacing: 1.6, ..ui.Font.body() }
+    let f_title = ui.Font { size_pt: 25.0, face: ui.FACE_BOLD, ..ui.Font.body() }
+    let f_sub = ui.Font { size_pt: 10.0, face: ui.FACE_MEDIUM, ..ui.Font.body() }
+    let f_mono = ui.Font { size_pt: 9.5, face: ui.FACE_MONO, ..ui.Font.body() }
+    let f_btn = ui.Font { size_pt: 11.5, face: ui.FACE_BOLD, ..ui.Font.body() }
+    let f_small = ui.Font { size_pt: 9.5, face: ui.FACE_MEDIUM, ..ui.Font.body() }
+    let f_tiny = ui.Font { size_pt: 9.0, face: ui.FACE_REGULAR, ..ui.Font.body() }
+
+    let st_page = v.style(ui.Style {
+        bg: .Some(c_bg),
+        gradient: .Some(ui.Gradient { r#from: c_bg_top, to: c_bg, vertical: true }),
+        pad: ui.Insets { top: 24.0, right: 28.0, bottom: 24.0, left: 28.0 },
+    })
+    let st_hero = v.style(ui.Style { color: .Some(c_accent), font: f_hero })
+    let st_tag = v.style(ui.Style { color: .Some(c_muted), font: f_tag })
+    let st_over = v.style(ui.Style { color: .Some(c_faint), font: f_over })
+    let st_title = v.style(ui.Style { color: .Some(c_text), font: f_title })
+    let st_title_dim = v.style(ui.Style { color: .Some(c_faint), font: f_title })
+    let st_sub = v.style(ui.Style { color: .Some(c_muted), font: f_sub })
+    let st_mono = v.style(ui.Style { color: .Some(c_faint), font: f_mono })
+    let st_small = v.style(ui.Style { color: .Some(c_muted), font: f_small })
+    let st_note = v.style(ui.Style { color: .Some(c_faint), font: f_tiny })
+    let st_credit = v.style(ui.Style { color: .Some(c_muted), font: f_tiny })
+
+    let st_console = v.style(ui.Style {
+        bg: .Some(c_console),
+        border: .Some(c_console_edge),
+        border_w: 1.0,
+        radius: 22.0,
+        shadow_blur: 28.0,
+        shadow_dy: 10.0,
+        shadow_alpha: 0.45,
+    })
+    let st_bezel = v.style(ui.Style {
+        bg: .Some(c_bezel),
+        border: .Some(srgb(0x2A1A1Eu32)),
+        border_w: 1.0,
+        radius: 14.0,
+    })
+    let st_screen = v.style(ui.Style {
+        bg: .Some(srgb(0x050203u32)),
+        radius: 7.0,
+    })
+    let st_card = v.style(ui.Style {
+        bg: .Some(c_card),
+        border: .Some(c_line),
+        border_w: 1.0,
+        radius: 16.0,
+    })
+    let st_led_on = v.style(ui.Style { bg: .Some(c_accent), radius: 4.0 })
+
+    let st_pill = v.style(ui.Style {
+        bg: .Some(srgb(0x35101Au32)),
+        border: .Some(srgb(0x7A1A28u32)),
+        border_w: 1.0,
+        radius: 999.0,
+    })
+    let st_pill_paused = v.style(ui.Style {
+        bg: .Some(srgb(0x21181Au32)),
+        border: .Some(srgb(0x3A2B2Cu32)),
+        border_w: 1.0,
+        radius: 999.0,
+    })
+    let st_pill_text = v.style(ui.Style { color: .Some(c_accent_soft), font: f_over })
+    let st_pill_text_dim = v.style(ui.Style { color: .Some(c_muted), font: f_over })
+    let st_dot_on = v.style(ui.Style { bg: .Some(c_accent), radius: 3.0 })
+    let st_dot_dim = v.style(ui.Style { bg: .Some(c_faint), radius: 3.0 })
+
+    let st_toggle = v.style(ui.Style {
+        bg: .Some(srgb(0xC9192Bu32)),
+        hover_bg: .Some(srgb(0xE12639u32)),
+        pressed_bg: .Some(srgb(0x9A0F1Eu32)),
+        radius: 10.0,
+        color: .Some(srgb(0xFFF5F1u32)),
+        hover_color: .Some(srgb(0xFFFFFFFFu32)),
+        pressed_color: .Some(srgb(0xFFE4E0u32)),
+        font: f_btn,
+    })
+    let st_secondary = v.style(ui.Style {
+        bg: .Some(srgb(0x20161Au32)),
+        hover_bg: .Some(srgb(0x2C1D22u32)),
+        pressed_bg: .Some(srgb(0x362228u32)),
+        border: .Some(srgb(0x3D272Du32)),
+        border_w: 1.0,
+        radius: 10.0,
+        color: .Some(c_text),
+        hover_color: .Some(c_text),
+        pressed_color: .Some(c_text),
+        font: f_btn,
+    })
+    let st_load = v.style(ui.Style {
+        bg: .Some(srgb(0x1B1014u32)),
+        hover_bg: .Some(srgb(0x29171Du32)),
+        pressed_bg: .Some(srgb(0x341A22u32)),
+        border: .Some(srgb(0x74202Cu32)),
+        border_w: 1.0,
+        radius: 10.0,
+        color: .Some(c_accent_soft),
+        hover_color: .Some(srgb(0xFFC2C4u32)),
+        pressed_color: .Some(srgb(0xFFC2C4u32)),
+        font: f_btn,
+    })
+
+    let st_keycap = v.style(ui.Style {
+        bg: .Some(srgb(0x261A1Eu32)),
+        border: .Some(srgb(0x493139u32)),
+        border_w: 1.0,
+        radius: 5.0,
+    })
+    let st_key_text = v.style(ui.Style { color: .Some(c_text), font: ui.Font { size_pt: 9.5, face: ui.FACE_MONO, ..ui.Font.body() } })
+    let st_hero_alt = v.style(ui.Style { color: .Some(c_text), font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD, ..ui.Font.body() } })
+    let st_pal_name = v.style(ui.Style { color: .Some(c_accent_soft), font: ui.Font { size_pt: 9.5, face: ui.FACE_BOLD, letter_spacing: 1.0, ..ui.Font.body() } })
+    let cur_pal = s.palette & 3u8
+    let b0 = palette_tile(mut v, 0u8, cur_pal)
+    let b1 = palette_tile(mut v, 1u8, cur_pal)
+    let b2 = palette_tile(mut v, 2u8, cur_pal)
+    let b3 = palette_tile(mut v, 3u8, cur_pal)
+
+    let pill_style = if s.has_rom && s.running { st_pill } else { st_pill_paused }
+    let pill_text = if s.has_rom && s.running { st_pill_text } else { st_pill_text_dim }
+    let pill_dot = if s.has_rom && s.running { st_dot_on } else { st_dot_dim }
+    let pill_label = if !s.has_rom { "NO CART" } else if s.running { "RUNNING" } else { "PAUSED" }
+
+    let title = if s.has_rom {
+        if s.gb.title.is_empty() { "UNKNOWN CART" } else { s.gb.title }
+    } else {
+        "NO CARTRIDGE"
+    }
+    let title_style = if s.has_rom { st_title } else { st_title_dim }
+    let fname = std.text.from_utf8(s.rom_file_bytes) ?? ""
+    let rom_file = if fname.is_empty() { "tobu.gb" } else { fname }
+    let subtext = if s.has_rom {
+        "${rom_file}  ·  ${mapper_name(s.gb)}"
+    } else {
+        "Loading tobu.gb ..."
+    }
+
+    v.col("root", ui.Box { w: .Fixed(960.0), h: .Fixed(640.0), style: st_page }) { mut v =>
+        v.row("main", ui.Box { w: .Fill, h: .Fill, gap: 24.0 }) { mut v =>
+            // ---------------- left: brand + console ----------------
+            v.col("left", ui.Box { w: .Fixed(528.0), h: .Fill, gap: 12.0 }) { mut v =>
+                v.row("brand", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text_box("word", "BLOODBOY", ui.Sizing.Fixed { pt: 320.0 }, ui.Sizing.Fixed { pt: 32.0 }, st_hero)
+                    v.text("tag", "GAME BOY EMULATOR  ·  BLOOD UI", st_tag)
+                }
+                v.col("console", ui.Box { w: .Fill, h: .Fixed(548.0), style: st_console, pad: ui.Insets.all(18.0), gap: 12.0 }) { mut v =>
+                    v.row("c_head", ui.Box { w: .Fill, h: .Fixed(18.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.row("h_left", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, gap: 7.0 }) { mut v =>
+                            v.rect("pwr", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: st_led_on })
+                            v.text("hint", "DOT MATRIX WITH STEREO SOUND", st_tag)
+                        }
+                        v.text("model", "DMG-01", st_mono)
+                    }
+                    v.row("bezel", ui.Box { w: .Fixed(492.0), h: .Fixed(444.0), style: st_bezel, pad: ui.Insets.all(6.0) }) { mut v =>
+                        v.rect("screen", ui.Box { w: .Fixed(480.0), h: .Fixed(432.0), style: st_screen })
+                    }
+                    v.row("c_foot", ui.Box { w: .Fill, h: .Fixed(26.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.row("f_left", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, gap: 8.0 }) { mut v =>
+                            v.text_box("mark", "BLOODBOY", ui.Sizing.Fixed { pt: 120.0 }, ui.Sizing.Fixed { pt: 26.0 }, st_hero_alt)
+                            v.text("edition", "EDITION 01", st_mono)
+                        }
+                        v.text("spec", "160 × 144  ·  4.19 MHz", st_mono)
+                    }
+                }
+            }
+            // ---------------- right: info + controls ----------------
+            v.col("right", ui.Box { w: .Fixed(352.0), h: .Fill, gap: 12.0 }) { mut v =>
+                // cartridge
+                v.col("cart", ui.Box { w: .Fill, h: .Fixed(118.0), style: st_card, pad: ui.Insets.all(16.0), gap: 6.0 }) { mut v =>
+                    v.row("cart_top", ui.Box { w: .Fill, h: .Fixed(22.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.text("cap", "CARTRIDGE", st_over)
+                        v.row("pill", ui.Box { w: .Hug, h: .Fixed(22.0), style: pill_style, pad: ui.Insets { top: 0.0, right: 10.0, bottom: 0.0, left: 9.0 }, align: .Center, gap: 6.0 }) { mut v =>
+                            v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: pill_dot })
+                            v.text("pt", pill_label, pill_text)
+                        }
+                    }
+                    v.text_box("title", title, .Fill, .Fixed(28.0), title_style)
+                    v.text_box("sub", subtext, .Fill, .Fixed(16.0), st_sub)
+                }
+                // transport
+                v.col("actions", ui.Box { w: .Fill, h: .Fixed(148.0), style: st_card, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+                    v.text_box("cap", "TRANSPORT", .Fill, .Fixed(12.0), st_over)
+                    v.row("btn_row", ui.Box { w: .Fill, h: .Fixed(44.0), gap: 8.0 }) { mut v =>
+                        let toggle_label = if s.running { "PAUSE" } else { "RESUME" }
+                        v.button_box("toggle", toggle_label, ui.Sizing.Fixed { pt: 200.0 }, ui.Sizing.Fixed { pt: 44.0 }, st_toggle, .TogglePause)
+                        v.button_box("reset", "RESET", ui.Sizing.Fixed { pt: 112.0 }, ui.Sizing.Fixed { pt: 44.0 }, st_secondary, .Reset)
+                    }
+                    v.button_box("load", "LOAD ROM  ·  .GB FILE", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 40.0 }, st_load, .LoadRom)
+                }
+                // palette
+                v.col("palette", ui.Box { w: .Fill, h: .Fixed(126.0), style: st_card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
+                    v.row("pal_top", ui.Box { w: .Fill, h: .Fixed(12.0), justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("cap", "PALETTE", st_over)
+                        v.row("cur", ui.Box { w: .Hug, h: .Fixed(12.0), align: .Center, gap: 6.0 }) { mut v =>
+                            v.text("sel", palette_name(cur_pal), st_pal_name)
+                        }
+                    }
+                    v.row("tiles", ui.Box { w: .Fill, h: .Fixed(64.0), gap: 8.0 }) { mut v =>
+                        v.col("t0", b0, |mut v| { palette_tile_body(mut v, 0u8, cur_pal) })
+                        v.col("t1", b1, |mut v| { palette_tile_body(mut v, 1u8, cur_pal) })
+                        v.col("t2", b2, |mut v| { palette_tile_body(mut v, 2u8, cur_pal) })
+                        v.col("t3", b3, |mut v| { palette_tile_body(mut v, 3u8, cur_pal) })
+                    }
+                }
+                // keyboard + credits
+                v.col("controls", ui.Box { w: .Fill, h: .Fixed(164.0), style: st_card, pad: ui.Insets.all(16.0), gap: 6.0 }) { mut v =>
+                    v.text_box("cap", "KEYBOARD", .Fill, .Fixed(12.0), st_over)
+                    v.row("keys1", ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center, gap: 12.0 }) { mut v =>
+                        key_group(mut v, "ARROW KEYS", "D-PAD", st_keycap, st_key_text, st_small)
+                        key_group(mut v, "Z", "A", st_keycap, st_key_text, st_small)
+                        key_group(mut v, "X", "B", st_keycap, st_key_text, st_small)
+                    }
+                    v.row("keys2", ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center, gap: 12.0 }) { mut v =>
+                        key_group(mut v, "ENTER", "START", st_keycap, st_key_text, st_small)
+                        key_group(mut v, "SHIFT", "SELECT", st_keycap, st_key_text, st_small)
+                    }
+                    v.text_box("note", "Click the console, then use the keys. Drop a .gb file to play it.", .Fill, .Fixed(14.0), st_note)
+                    v.text_box("credit1", "DEFAULT ROM  ·  TOBU TOBU GIRL", .Fill, .Fixed(12.0), st_credit)
+                    v.text_box("credit2", "Tangram Games  ·  MIT / CC BY 4.0", .Fill, .Fixed(12.0), st_credit)
+                }
+            }
+        }
+    }
+}
+
+fn palette_tile(mut v: ui.View<Msg>, idx: u8, current: u8) -> ui.Box {
+    let selected = idx == (current & 3u8)
+    let st = v.style(ui.Style {
+        bg: .Some(srgb(if selected { 0x241519u32 } else { 0x1A1114u32 })),
+        hover_bg: .Some(srgb(0x2A1A1Fu32)),
+        border: .Some(srgb(if selected { 0xD7263Du32 } else { 0x2E1C21u32 })),
+        border_w: if selected { 1.5 } else { 1.0 },
+        radius: 9.0,
+    })
+    ui.Box { w: ui.Sizing.Fixed { pt: 74.0 }, h: ui.Sizing.Fixed { pt: 64.0 }, style: st, pad: ui.Insets.all(8.0), gap: 5.0 }
+}
+
+fn palette_tile_body(mut v: ui.View<Msg>, idx: u8, current: u8) {
+    v.on_click(.SetPalette { idx: idx })
+    v.row("sw", ui.Box { w: .Fill, h: .Fixed(18.0), gap: 3.0 }) { mut v =>
+        let a = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(palette_rgb(idx, 0u8), 1.0)), radius: 3.0 })
+        let b = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(palette_rgb(idx, 1u8), 1.0)), radius: 3.0 })
+        let c = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(palette_rgb(idx, 2u8), 1.0)), radius: 3.0 })
+        let d = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(palette_rgb(idx, 3u8), 1.0)), radius: 3.0 })
+        v.rect("a", ui.Box { w: .Fill, h: .Fill, style: a })
+        v.rect("b", ui.Box { w: .Fill, h: .Fill, style: b })
+        v.rect("c", ui.Box { w: .Fill, h: .Fill, style: c })
+        v.rect("d", ui.Box { w: .Fill, h: .Fill, style: d })
+    }
+    let selected = idx == (current & 3u8)
+    let nm = v.style(ui.Style {
+        color: .Some(srgb(if selected { 0xF6EAE5u32 } else { 0x8E7671u32 })),
+        font: ui.Font { size_pt: 9.0, face: ui.FACE_BOLD, letter_spacing: 0.7, ..ui.Font.body() },
+    })
+    v.text_box("nm", palette_name(idx), .Fill, .Fixed(14.0), nm)
+}
+
+fn key_group(mut v: ui.View<Msg>, key: str, label: str, st_keycap: ui.StyleId, st_key_text: ui.StyleId, st_small: ui.StyleId) {
+    v.row("g", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 5.0 }) { mut v =>
+        v.row("kc", ui.Box { w: .Hug, h: .Fixed(22.0), style: st_keycap, pad: ui.Insets { top: 0.0, right: 7.0, bottom: 0.0, left: 7.0 }, align: .Center }) { mut v =>
+            v.text("k", key, st_key_text)
+        }
+        v.text("l", label, st_small)
+    }
+}

@@ -1,0 +1,1621 @@
+/// BloodBoy: a Game Boy (DMG) emulator core written in Blood.
+/// One Gb value holds the SM83 CPU, the memory bus, the cartridge mapper,
+/// the PPU, the timer and the joypad. The UI only talks to the public Gb methods.
+namespace bloodboy.gb
+
+pub const SCREEN_W: u32 = 160u32
+pub const SCREEN_H: u32 = 144u32
+pub const FB_LEN: u64 = 23040u64
+
+@derive(Copy, Eq)
+pub enum Mbc { None, Mbc1, Mbc2, Mbc3, Mbc5 }
+
+@derive(Copy)
+pub struct Cpu {
+    pub a: u8 = 0u8
+    pub f: u8 = 0u8
+    pub b: u8 = 0u8
+    pub c: u8 = 0u8
+    pub d: u8 = 0u8
+    pub e: u8 = 0u8
+    pub h: u8 = 0u8
+    pub l: u8 = 0u8
+    pub sp: u16 = 0u16
+    pub pc: u16 = 0u16
+    pub ime: bool = false
+    pub ime_delay: u8 = 0u8
+    pub halted: bool = false
+    pub halt_bug: bool = false
+}
+
+pub struct Gb {
+    // ---- cartridge ----
+    pub rom: Vec<u8> = []
+    pub cart_ram: Vec<u8> = []
+    pub mbc: Mbc = .None
+    pub ram_enabled: bool = false
+    pub rom_bank: u16 = 1u16
+    pub ram_bank: u8 = 0u8
+    pub bank_mode: u8 = 0u8
+    pub rtc_select: u8 = 0u8
+    pub rtc_latch: u8 = 0u8
+    pub has_battery: bool = false
+    pub has_rtc: bool = false
+    pub title: str = ""
+
+    // ---- memory ----
+    vram: [u8; 8192] = [0u8; 8192]
+    wram: [u8; 8192] = [0u8; 8192]
+    oam: [u8; 160] = [0u8; 160]
+    hram: [u8; 127] = [0u8; 127]
+    apu_regs: [u8; 48] = [0u8; 48]
+    fb: [u8; 23040] = [0u8; 23040]
+    pub apu_on: bool = true
+    pub serial_text: Vec<u8> = []
+
+    // ---- audio (see apu.blood) ----
+    apu_pcm: Vec<i16> = []
+    apu_read: u64 = 0u64
+    apu_an_acc: u32 = 0u32
+    apu_since: u32 = 0u32
+    apu_fs_dots: u32 = 0u32
+    apu_fs_step: u8 = 0u8
+    a1_on: bool = false
+    a1_dac: bool = false
+    a1_len: u8 = 0u8
+    a1_len_en: bool = false
+    a1_duty: u8 = 0u8
+    a1_phase: u32 = 0u32
+    a1_freq: u16 = 0u16
+    a1_vol: u8 = 0u8
+    a1_env_dir: bool = false
+    a1_env_period: u8 = 0u8
+    a1_env_timer: u8 = 0u8
+    a1_sw_period: u8 = 0u8
+    a1_sw_dir: bool = false
+    a1_sw_shift: u8 = 0u8
+    a1_sw_timer: u8 = 0u8
+    a1_sw_en: bool = false
+    a1_sw_shadow: u16 = 0u16
+    a2_on: bool = false
+    a2_dac: bool = false
+    a2_len: u8 = 0u8
+    a2_len_en: bool = false
+    a2_duty: u8 = 0u8
+    a2_phase: u32 = 0u32
+    a2_freq: u16 = 0u16
+    a2_vol: u8 = 0u8
+    a2_env_dir: bool = false
+    a2_env_period: u8 = 0u8
+    a2_env_timer: u8 = 0u8
+    a3_on: bool = false
+    a3_dac: bool = false
+    a3_len: u16 = 0u16
+    a3_len_en: bool = false
+    a3_freq: u16 = 0u16
+    a3_pos: u8 = 0u8
+    a3_timer: u32 = 0u32
+    a4_on: bool = false
+    a4_dac: bool = false
+    a4_len: u8 = 0u8
+    a4_len_en: bool = false
+    a4_vol: u8 = 0u8
+    a4_env_dir: bool = false
+    a4_env_period: u8 = 0u8
+    a4_env_timer: u8 = 0u8
+    a4_timer: u32 = 0u32
+    a4_lfsr: u16 = 0x7FFFu16
+    a4_shift: u8 = 0u8
+    a4_width: bool = false
+    a4_div: u8 = 0u8
+
+    // ---- cpu ----
+    pub cpu: Cpu = Cpu {}
+
+    // ---- system ----
+    sys_counter: u64 = 0u64
+    tima: u8 = 0u8
+    tma: u8 = 0u8
+    tac: u8 = 0u8
+    timer_prev: bool = false
+    tima_reload: u8 = 0u8
+    if_reg: u8 = 0u8
+    ie_reg: u8 = 0u8
+    joyp_select: u8 = 0x30u8
+    pub buttons: u8 = 0u8
+    serial_data: u8 = 0u8
+    serial_ctrl: u8 = 0u8
+    dma_reg: u8 = 0xFFu8
+
+    // ---- ppu ----
+    lcdc: u8 = 0x91u8
+    stat_enable: u8 = 0x00u8
+    scy: u8 = 0u8
+    scx: u8 = 0u8
+    ly: u8 = 0u8
+    lyc: u8 = 0u8
+    bgp: u8 = 0xFCu8
+    obp0: u8 = 0xFFu8
+    obp1: u8 = 0xFFu8
+    wy: u8 = 0u8
+    wx: u8 = 0u8
+    lcd_on: bool = false
+    ppu_mode: u8 = 0u8
+    ppu_dots: u16 = 0u16
+    win_line: u8 = 0u8
+    stat_line: bool = false
+    pub frame_count: u64 = 0u64
+    pub frame_ready: bool = false
+}
+
+// ===========================================================================
+// Small helpers
+// ===========================================================================
+
+fn flag_z() -> u8 { 0x80u8 }
+fn flag_n() -> u8 { 0x40u8 }
+fn flag_h() -> u8 { 0x20u8 }
+fn flag_c() -> u8 { 0x10u8 }
+
+fn pack_flags(z: bool, n: bool, h: bool, c: bool) -> u8 {
+    let f = 0u8
+    if z { f |= 0x80u8 }
+    if n { f |= 0x40u8 }
+    if h { f |= 0x20u8 }
+    if c { f |= 0x10u8 }
+    f
+}
+
+fn s8(v: u8) -> i32 {
+    v.to_i8().to_i32()
+}
+
+// ===========================================================================
+// Construction and cartridge header
+// ===========================================================================
+
+@overflow(wrap)
+pub fn Gb.from_rom(move rom: Vec<u8>) -> Gb {
+    let g = Gb { rom: move rom }
+    if g.rom.len() < 0x150u64 {
+        while g.rom.len() < 0x8000u64 { g.rom.push(0u8) }
+    }
+    while (g.rom.len() % 0x4000u64) != 0u64 { g.rom.push(0u8) }
+    if g.rom.len() < 0x8000u64 { g.rom.push(0u8) }
+    g.init_header()
+    g
+}
+
+fn Gb.init_header(mut g: Gb) {
+    let ctype = g.rom[0x147u64]
+    g.mbc = match ctype {
+        0x01u8 | 0x02u8 | 0x03u8 => .Mbc1
+        0x05u8 | 0x06u8 => .Mbc2
+        0x0Fu8 | 0x10u8 | 0x11u8 | 0x12u8 | 0x13u8 => .Mbc3
+        0x19u8 | 0x1Au8 | 0x1Bu8 | 0x1Cu8 | 0x1Du8 | 0x1Eu8 => .Mbc5
+        _ => .None
+    }
+    g.has_battery = match ctype {
+        0x03u8 | 0x06u8 | 0x09u8 | 0x0Du8 | 0x0Fu8 | 0x10u8 | 0x13u8 | 0x1Bu8 | 0x1Eu8 => true
+        _ => false
+    }
+    g.has_rtc = ctype == 0x0Fu8 || ctype == 0x10u8
+    let ram_code = g.rom[0x149u64]
+    let ram_size: u64 = match ram_code {
+        1u8 => 0x800u64
+        2u8 => 0x2000u64
+        3u8 => 0x8000u64
+        4u8 => 0x20000u64
+        5u8 => 0x10000u64
+        _ => 0u64
+    }
+    if g.mbc == .Mbc2 { ram_size = 512u64 }
+    if g.mbc == .Mbc3 && (ctype == 0x0Fu8 || ctype == 0x10u8) && ram_size == 0u64 { ram_size = 0x2000u64 }
+    if ram_size > 0u64 { g.cart_ram = Vec.filled<u8>(ram_size, 0u8) }
+
+    // Title: up to 16 bytes, normally upper-case ASCII, zero padded.
+    let end = 0u64
+    let i = 0u64
+    while i < 16u64 {
+        let b = g.rom[0x134u64 + i]
+        if b == 0u8 { break }
+        end = i + 1u64
+        i += 1u64
+    }
+    let tb: Vec<u8> = []
+    let j = 0u64
+    while j < end {
+        let b = g.rom[0x134u64 + j]
+        if b >= 0x20u8 && b < 0x7Fu8 { tb.push(b) }
+        j += 1u64
+    }
+    g.title = std.text.from_utf8(tb) ?? "UNKNOWN"
+    g.reset_regs()
+}
+
+fn Gb.reset_regs(mut g: Gb) {
+    g.cpu = Cpu { a: 0x01u8, f: 0xB0u8, b: 0x00u8, c: 0x13u8, d: 0x00u8, e: 0xD8u8, h: 0x01u8, l: 0x4Du8, sp: 0xFFFEu16, pc: 0x0100u16 }
+    g.sys_counter = 0u64
+    g.tima = 0u8
+    g.tma = 0u8
+    g.tac = 0u8
+    g.timer_prev = false
+    g.tima_reload = 0u8
+    g.if_reg = 0x01u8
+    g.ie_reg = 0u8
+    g.joyp_select = 0x30u8
+    g.buttons = 0u8
+    g.serial_data = 0u8
+    g.serial_ctrl = 0u8
+    g.lcdc = 0x91u8
+    g.stat_enable = 0u8
+    g.scy = 0u8
+    g.scx = 0u8
+    g.ly = 0u8
+    g.lyc = 0u8
+    g.bgp = 0xFCu8
+    g.obp0 = 0xFFu8
+    g.obp1 = 0xFFu8
+    g.wy = 0u8
+    g.wx = 0u8
+    g.lcd_on = true
+    g.ppu_mode = 2u8
+    g.ppu_dots = 0u16
+    g.win_line = 0u8
+    g.stat_line = false
+    g.frame_ready = false
+    g.dma_reg = 0xFFu8
+    g.apu_on = true
+    g.apu_reset()
+}
+
+pub fn Gb.reset(mut g: Gb) {
+    g.ram_enabled = false
+    g.rom_bank = 1u16
+    g.ram_bank = 0u8
+    g.bank_mode = 0u8
+    g.rtc_select = 0u8
+    g.rtc_latch = 0u8
+    let i = 0u64
+    while i < 8192u64 { g.vram[i] = 0u8; g.wram[i] = 0u8; i += 1u64 }
+    i = 0u64
+    while i < 160u64 { g.oam[i] = 0u8; i += 1u64 }
+    i = 0u64
+    while i < 127u64 { g.hram[i] = 0u8; i += 1u64 }
+    i = 0u64
+    while i < 48u64 { g.apu_regs[i] = 0u8; i += 1u64 }
+    i = 0u64
+    while i < 23040u64 { g.fb[i] = 0u8; i += 1u64 }
+    g.serial_text.clear()
+    g.serial_text.push(0u8)
+    g.serial_text.clear()
+    g.reset_regs()
+}
+
+// ===========================================================================
+// Memory bus
+// ===========================================================================
+
+@overflow(wrap)
+fn Gb.rom_banks(g: Gb) -> u32 {
+    let n = (g.rom.len() / 0x4000u64).to_u32()
+    if n == 0u32 { 1u32 } else { n }
+}
+
+@overflow(wrap)
+fn Gb.rom_bank_zero(g: Gb) -> u32 {
+    if g.mbc == .Mbc1 && g.bank_mode == 1u8 {
+        let hi = (g.ram_bank & 0x03u8).to_u32()
+        return (hi << 5) % g.rom_banks()
+    }
+    0u32
+}
+
+@overflow(wrap)
+fn Gb.rom_bank_switch(g: Gb) -> u32 {
+    let n = g.rom_banks()
+    match g.mbc {
+        .Mbc1 => {
+            let lo = (g.rom_bank & 0x1Fu16).to_u32()
+            if lo == 0u32 { lo = 1u32 }
+            let hi = if g.bank_mode == 1u8 { (g.ram_bank & 0x03u8).to_u32() << 5 } else { 0u32 }
+            ((hi | lo) % n)
+        }
+        .Mbc2 | .Mbc3 => {
+            let b = (g.rom_bank & 0x7Fu16).to_u32()
+            if b == 0u32 { b = 1u32 }
+            b % n
+        }
+        .Mbc5 => (g.rom_bank.to_u32()) % n,
+        .None => 1u32 % n,
+    }
+}
+
+fn Gb.rom_byte(g: Gb, offset: u64) -> u8 {
+    if offset < g.rom.len() { g.rom[offset] } else { 0xFFu8 }
+}
+
+@overflow(wrap)
+pub fn Gb.read8(g: Gb, addr: u16) -> u8 {
+    let a = addr.to_u32()
+    if a < 0x4000u32 {
+        let bank = g.rom_bank_zero()
+        return g.rom_byte(bank.to_u64() * 0x4000u64 + a.to_u64())
+    }
+    if a < 0x8000u32 {
+        let bank = g.rom_bank_switch()
+        return g.rom_byte(bank.to_u64() * 0x4000u64 + (a - 0x4000u32).to_u64())
+    }
+    if a < 0xA000u32 {
+        if g.lcd_on && g.ppu_mode == 3u8 { return 0xFFu8 }
+        return g.vram[(a - 0x8000u32).to_u64()]
+    }
+    if a < 0xC000u32 {
+        return g.read_cart_ram(a)
+    }
+    if a < 0xE000u32 {
+        return g.wram[(a - 0xC000u32).to_u64()]
+    }
+    if a < 0xFE00u32 {
+        return g.wram[(a - 0xE000u32).to_u64()]
+    }
+    if a < 0xFEA0u32 {
+        if g.lcd_on && (g.ppu_mode == 2u8 || g.ppu_mode == 3u8) { return 0xFFu8 }
+        return g.oam[(a - 0xFE00u32).to_u64()]
+    }
+    if a < 0xFF00u32 {
+        return 0xFFu8
+    }
+    if a < 0xFF80u32 {
+        return g.read_io(a)
+    }
+    if a < 0xFFFFu32 {
+        return g.hram[(a - 0xFF80u32).to_u64()]
+    }
+    g.ie_reg
+}
+
+@overflow(wrap)
+pub fn Gb.write8(mut g: Gb, addr: u16, val: u8) {
+    let a = addr.to_u32()
+    if a < 0x8000u32 {
+        g.write_mapper(a, val, addr)
+        return
+    }
+    if a < 0xA000u32 {
+        if g.lcd_on && g.ppu_mode == 3u8 { return }
+        g.vram[(a - 0x8000u32).to_u64()] = val
+        return
+    }
+    if a < 0xC000u32 {
+        g.write_cart_ram(a, val)
+        return
+    }
+    if a < 0xFE00u32 {
+        g.wram[(a - 0xC000u32).to_u64()] = val
+        return
+    }
+    if a < 0xFEA0u32 {
+        if g.lcd_on && (g.ppu_mode == 2u8 || g.ppu_mode == 3u8) { return }
+        g.oam[(a - 0xFE00u32).to_u64()] = val
+        return
+    }
+    if a < 0xFF00u32 { return }
+    if a < 0xFF80u32 {
+        g.write_io(a, val)
+        return
+    }
+    if a < 0xFFFFu32 {
+        g.hram[(a - 0xFF80u32).to_u64()] = val
+        return
+    }
+    g.ie_reg = val
+}
+
+@overflow(wrap)
+fn Gb.read_cart_ram(g: Gb, a: u32) -> u8 {
+    if !g.ram_enabled { return 0xFFu8 }
+    if g.mbc == .Mbc3 && g.rtc_select >= 0x08u8 {
+        // Real-time clock is not emulated; time registers read as zero, flags as zero.
+        if g.rtc_select == 0x0Cu8 { return 0u8 }
+        return 0u8
+    }
+    if g.cart_ram.len() == 0u64 { return 0xFFu8 }
+    let bank: u32 = match g.mbc {
+        .Mbc1 => if g.bank_mode == 1u8 && g.cart_ram.len() > 0x2000u64 { (g.ram_bank & 0x03u8).to_u32() } else { 0u32 },
+        .Mbc3 => (g.ram_bank & 0x03u8).to_u32(),
+        .Mbc5 => (g.ram_bank & 0x0Fu8).to_u32(),
+        .Mbc2 => 0u32,
+        .None => 0u32,
+    }
+    let off = bank * 0x2000u32 + (a - 0xA000u32)
+    if g.mbc == .Mbc2 { off = (a - 0xA000u32) & 0x1FFu32 }
+    if off.to_u64() >= g.cart_ram.len() { off = off % g.cart_ram.len().to_u32() }
+    let raw = g.cart_ram[off.to_u64()]
+    if g.mbc == .Mbc2 { (raw & 0x0Fu8) | 0xF0u8 } else { raw }
+}
+
+@overflow(wrap)
+fn Gb.write_cart_ram(mut g: Gb, a: u32, val: u8) {
+    if !g.ram_enabled || g.cart_ram.len() == 0u64 { return }
+    if g.mbc == .Mbc3 && g.rtc_select >= 0x08u8 { return }
+    let bank: u32 = match g.mbc {
+        .Mbc1 => if g.bank_mode == 1u8 && g.cart_ram.len() > 0x2000u64 { (g.ram_bank & 0x03u8).to_u32() } else { 0u32 },
+        .Mbc3 => (g.ram_bank & 0x03u8).to_u32(),
+        .Mbc5 => (g.ram_bank & 0x0Fu8).to_u32(),
+        .Mbc2 => 0u32,
+        .None => 0u32,
+    }
+    let off = bank * 0x2000u32 + (a - 0xA000u32)
+    if g.mbc == .Mbc2 {
+        off = (a - 0xA000u32) & 0x1FFu32
+        g.cart_ram[off.to_u64()] = val & 0x0Fu8
+        return
+    }
+    if off.to_u64() >= g.cart_ram.len() { off = off % g.cart_ram.len().to_u32() }
+    g.cart_ram[off.to_u64()] = val
+}
+
+@overflow(wrap)
+fn Gb.write_mapper(mut g: Gb, a: u32, val: u8, addr: u16) {
+    match g.mbc {
+        .None => {}
+        .Mbc1 => {
+            if a < 0x2000u32 {
+                g.ram_enabled = (val & 0x0Fu8) == 0x0Au8
+            } else if a < 0x4000u32 {
+                let lo = (val & 0x1Fu8).to_u16()
+                if lo == 0u16 { lo = 1u16 }
+                g.rom_bank = lo
+            } else if a < 0x6000u32 {
+                g.ram_bank = val & 0x03u8
+            } else {
+                g.bank_mode = val & 0x01u8
+            }
+        }
+        .Mbc2 => {
+            if a < 0x4000u32 {
+                if (addr & 0x0100u16) == 0u16 {
+                    g.ram_enabled = (val & 0x0Fu8) == 0x0Au8
+                } else {
+                    let b = (val & 0x0Fu8).to_u16()
+                    if b == 0u16 { b = 1u16 }
+                    g.rom_bank = b
+                }
+            }
+        }
+        .Mbc3 => {
+            if a < 0x2000u32 {
+                g.ram_enabled = (val & 0x0Fu8) == 0x0Au8
+            } else if a < 0x4000u32 {
+                let b = (val & 0x7Fu8).to_u16()
+                if b == 0u16 { b = 1u16 }
+                g.rom_bank = b
+            } else if a < 0x6000u32 {
+                if val <= 0x03u8 {
+                    g.ram_bank = val
+                    g.rtc_select = 0u8
+                } else if val >= 0x08u8 && val <= 0x0Cu8 {
+                    g.rtc_select = val
+                }
+            } else {
+                let prev = g.rtc_latch & 1u8
+                g.rtc_latch = val & 1u8
+                if prev == 0u8 && (val & 1u8) == 1u8 {
+                    // Latch the clock here when a real RTC is present.
+                }
+            }
+        }
+        .Mbc5 => {
+            if a < 0x2000u32 {
+                g.ram_enabled = (val & 0x0Fu8) == 0x0Au8
+            } else if a < 0x3000u32 {
+                g.rom_bank = (g.rom_bank & 0x0100u16) | val.to_u16()
+            } else if a < 0x4000u32 {
+                g.rom_bank = (g.rom_bank & 0x00FFu16) | ((val & 0x01u8).to_u16() << 8)
+            } else if a < 0x6000u32 {
+                g.ram_bank = val & 0x0Fu8
+            }
+        }
+    }
+}
+
+// ===========================================================================
+// I/O registers
+// ===========================================================================
+
+@overflow(wrap)
+fn Gb.read_joyp(g: Gb) -> u8 {
+    let v = 0xC0u8 | (g.joyp_select & 0x30u8) | 0x0Fu8
+    if (g.joyp_select & 0x10u8) == 0u8 {
+        let pressed = g.buttons & 0x0Fu8
+        v = (v & 0xF0u8) | ((v & 0x0Fu8) & (pressed ^ 0x0Fu8))
+    }
+    if (g.joyp_select & 0x20u8) == 0u8 {
+        let pressed = (g.buttons >> 4u8) & 0x0Fu8
+        v = (v & 0xF0u8) | ((v & 0x0Fu8) & (pressed ^ 0x0Fu8))
+    }
+    v
+}
+
+fn Gb.apu_mask(a: u32) -> u8 {
+    if a == 0xFF10u32 { return 0x80u8 }
+    if a == 0xFF11u32 || a == 0xFF16u32 || a == 0xFF21u32 { return 0x3Fu8 }
+    if a == 0xFF12u32 || a == 0xFF17u32 || a == 0xFF21u32 + 1u32 { return 0x00u8 }
+    if a == 0xFF13u32 || a == 0xFF18u32 || a == 0xFF1Eu32 { return 0xFFu8 }
+    if a == 0xFF14u32 || a == 0xFF19u32 || a == 0xFF1Eu32 + 5u32 { return 0xBFu8 }
+    if a == 0xFF1Au32 { return 0x7Fu8 }
+    if a == 0xFF1Bu32 || a == 0xFF20u32 { return 0xFFu8 }
+    if a == 0xFF1Cu32 { return 0x9Fu8 }
+    if a == 0xFF1Du32 { return 0xFFu8 }
+    if a == 0xFF23u32 { return 0xBFu8 }
+    if a == 0xFF24u32 || a == 0xFF25u32 { return 0x00u8 }
+    0xFFu8
+}
+
+fn Gb.read_io(g: Gb, a: u32) -> u8 {
+    if a == 0xFF00u32 { return g.read_joyp() }
+    if a == 0xFF01u32 { return g.serial_data }
+    if a == 0xFF02u32 { return g.serial_ctrl | 0x7Eu8 }
+    if a == 0xFF04u32 { return ((g.sys_counter >> 8u64) & 0xFFu64).to_u8() }
+    if a == 0xFF05u32 { return g.tima }
+    if a == 0xFF06u32 { return g.tma }
+    if a == 0xFF07u32 { return g.tac | 0xF8u8 }
+    if a == 0xFF0Fu32 { return g.if_reg | 0xE0u8 }
+    if a >= 0xFF10u32 && a <= 0xFF26u32 {
+        if a == 0xFF26u32 {
+            if !g.apu_on { return 0x70u8 }
+            let v = 0xF0u8
+            if g.a1_on { v |= 0x01u8 }
+            if g.a2_on { v |= 0x02u8 }
+            if g.a3_on { v |= 0x04u8 }
+            if g.a4_on { v |= 0x08u8 }
+            return v
+        }
+        if a == 0xFF15u32 || a == 0xFF1Fu32 { return 0xFFu8 }
+        return g.apu_regs[(a - 0xFF10u32).to_u64()] | apu_mask(a)
+    }
+    if a >= 0xFF30u32 && a <= 0xFF3Fu32 {
+        return g.apu_regs[(a - 0xFF10u32).to_u64()]
+    }
+    if a == 0xFF40u32 { return g.lcdc }
+    if a == 0xFF41u32 {
+        let v = 0x80u8 | (g.stat_enable & 0x78u8)
+        if g.ly == g.lyc { v |= 0x04u8 }
+        if g.lcd_on { v |= g.ppu_mode & 0x03u8 }
+        return v
+    }
+    if a == 0xFF42u32 { return g.scy }
+    if a == 0xFF43u32 { return g.scx }
+    if a == 0xFF44u32 { return g.ly }
+    if a == 0xFF45u32 { return g.lyc }
+    if a == 0xFF46u32 { return g.dma_reg }
+    if a == 0xFF47u32 { return g.bgp }
+    if a == 0xFF48u32 { return g.obp0 }
+    if a == 0xFF49u32 { return g.obp1 }
+    if a == 0xFF4Au32 { return g.wy }
+    if a == 0xFF4Bu32 { return g.wx }
+    if a == 0xFFFFu32 { return g.ie_reg }
+    0xFFu8
+}
+
+fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
+    if a == 0xFF00u32 {
+        let old = g.joyp_select & 0x30u8
+        g.joyp_select = val & 0x30u8
+        // A newly selected line with a pressed button pulls the shared IRQ line low.
+        if old != g.joyp_select && g.joyp_low() { g.if_reg |= 0x10u8 }
+        return
+    }
+    if a == 0xFF01u32 { g.serial_data = val; return }
+    if a == 0xFF02u32 {
+        g.serial_ctrl = val & 0x7Fu8
+        if (val & 0x81u8) == 0x81u8 {
+            g.serial_text.push(g.serial_data)
+            g.serial_data = 0xFFu8
+            g.if_reg |= 0x08u8
+        }
+        return
+    }
+    if a == 0xFF04u32 {
+        g.sys_counter = 0u64
+        g.timer_prev = g.timer_signal()
+        return
+    }
+    if a == 0xFF05u32 { g.tima = val; return }
+    if a == 0xFF06u32 { g.tma = val; return }
+    if a == 0xFF07u32 {
+        g.tac = val & 0x07u8
+        g.timer_prev = g.timer_signal()
+        return
+    }
+    if a == 0xFF0Fu32 { g.if_reg = val & 0x1Fu8; return }
+    if a >= 0xFF10u32 && a <= 0xFF3Fu32 {
+        if a == 0xFF26u32 {
+            let was = g.apu_on
+            g.apu_on = (val & 0x80u8) != 0u8
+            if was && !g.apu_on { g.apu_power_off() }
+            if !was && g.apu_on { g.apu_power_on() }
+            return
+        }
+        if !g.apu_on && a <= 0xFF25u32 { return }
+        g.apu_write(a, val)
+        return
+    }
+    if a == 0xFF40u32 {
+        let was_on = g.lcd_on
+        g.lcdc = val
+        let now_on = (val & 0x80u8) != 0u8
+        if now_on && !was_on {
+            g.lcd_on = true
+            g.ly = 0u8
+            g.ppu_dots = 0u16
+            g.ppu_mode = 2u8
+            g.win_line = 0u8
+            g.stat_line = false
+            g.update_stat_line()
+        } else if !now_on && was_on {
+            g.lcd_on = false
+            g.ly = 0u8
+            g.ppu_dots = 0u16
+            g.ppu_mode = 0u8
+            g.win_line = 0u8
+            g.stat_line = false
+        }
+        return
+    }
+    if a == 0xFF41u32 {
+        g.stat_enable = val & 0x78u8
+        g.update_stat_line()
+        return
+    }
+    if a == 0xFF42u32 { g.scy = val; return }
+    if a == 0xFF43u32 { g.scx = val; return }
+    if a == 0xFF45u32 { g.lyc = val; g.update_stat_line(); return }
+    if a == 0xFF46u32 {
+        g.dma_reg = val
+        let src = val.to_u16() << 8u16
+        let i = 0u64
+        while i < 160u64 {
+            let b = g.read8(src.wrapping_add(i.to_u16()))
+            g.oam[i] = b
+            i += 1u64
+        }
+        return
+    }
+    if a == 0xFF47u32 { g.bgp = val; return }
+    if a == 0xFF48u32 { g.obp0 = val; return }
+    if a == 0xFF49u32 { g.obp1 = val; return }
+    if a == 0xFF4Au32 { g.wy = val; return }
+    if a == 0xFF4Bu32 { g.wx = val; return }
+    if a == 0xFFFFu32 { g.ie_reg = val; return }
+}
+
+fn Gb.joyp_low(g: Gb) -> bool {
+    let v = g.joyp_select & 0x30u8
+    if v == 0x30u8 { return false }
+    if (v & 0x10u8) == 0u8 && (g.buttons & 0x0Fu8) != 0u8 { return true }
+    if (v & 0x20u8) == 0u8 && (g.buttons & 0xF0u8) != 0u8 { return true }
+    false
+}
+
+pub fn Gb.set_buttons(mut g: Gb, mask: u8) {
+    let newly = mask & (g.buttons ^ 0xFFu8)
+    g.buttons = mask
+    if newly != 0u8 && g.joyp_low() { g.if_reg |= 0x10u8 }
+}
+
+pub fn Gb.press(mut g: Gb, bit: u8, down: bool) {
+    let b = 1u8 << (bit & 7u8)
+    if down { g.set_buttons(g.buttons | b) } else { g.set_buttons(g.buttons & (b ^ 0xFFu8)) }
+}
+
+// ===========================================================================
+// Timer and top-level stepping
+// ===========================================================================
+
+@overflow(wrap)
+fn Gb.timer_signal(g: Gb) -> bool {
+    if (g.tac & 0x04u8) == 0u8 { return false }
+    let shift: u64 = match g.tac & 0x03u8 {
+        0u8 => 9u64
+        1u8 => 3u64
+        2u8 => 5u64
+        _ => 7u64
+    }
+    ((g.sys_counter >> shift) & 1u64) != 0u64
+}
+
+@overflow(wrap)
+fn Gb.timer_tick(mut g: Gb) {
+    if g.tima_reload > 0u8 {
+        g.tima_reload -= 1u8
+        if g.tima_reload == 0u8 { g.tima = g.tma }
+    }
+    let signal = g.timer_signal()
+    if g.timer_prev && !signal {
+        if g.tima == 0xFFu8 {
+            g.tima = 0u8
+            g.tima_reload = 4u8
+            g.if_reg |= 0x04u8
+        } else {
+            g.tima = g.tima.wrapping_add(1u8)
+        }
+    }
+    g.timer_prev = signal
+}
+
+@overflow(wrap)
+pub fn Gb.run_dots(mut g: Gb, dots: u32) {
+    let i = 0u32
+    while i < dots {
+        g.sys_counter = g.sys_counter.wrapping_add(1u64)
+        g.timer_tick()
+        if g.lcd_on { g.ppu_tick() }
+        i += 1u32
+    }
+    if g.apu_on { g.apu_advance(dots) }
+}
+
+@overflow(wrap)
+pub fn Gb.step_instruction(mut g: Gb) -> u32 {
+    let pending = g.ie_reg & g.if_reg & 0x1Fu8
+    if g.cpu.halted {
+        if pending == 0u8 {
+            g.run_dots(4u32)
+            return 4u32
+        }
+        g.cpu.halted = false
+    }
+    if pending != 0u8 && g.cpu.ime {
+        g.cpu.ime = false
+        g.cpu.ime_delay = 0u8
+        let bit = 0u8
+        while bit < 5u8 {
+            if ((pending >> bit) & 1u8) != 0u8 { break }
+            bit += 1u8
+        }
+        g.if_reg = g.if_reg & ((1u8 << bit) ^ 0x1Fu8)
+        let pc = g.cpu.pc
+        g.push16(pc)
+        g.cpu.pc = 0x40u16 + (bit.to_u16() << 3u16)
+        g.run_dots(20u32)
+        return 20u32
+    }
+    let op = g.read8(g.cpu.pc)
+    if g.cpu.halt_bug {
+        g.cpu.halt_bug = false
+    } else {
+        g.cpu.pc = g.cpu.pc.wrapping_add(1u16)
+    }
+    let m = g.exec(op)
+    if g.cpu.ime_delay > 0u8 {
+        g.cpu.ime_delay -= 1u8
+        if g.cpu.ime_delay == 0u8 { g.cpu.ime = true }
+    }
+    let dots = m << 2u32
+    g.run_dots(dots)
+    dots
+}
+
+pub fn Gb.step(mut g: Gb) -> u32 {
+    g.step_instruction()
+}
+
+@overflow(wrap)
+pub fn Gb.run_frame(mut g: Gb) -> u32 {
+    g.frame_ready = false
+    let dots = 0u32
+    let guard = 0u32
+    while !g.frame_ready && guard < 500000u32 {
+        dots += g.step_instruction()
+        guard += 1u32
+    }
+    dots
+}
+
+// ===========================================================================
+// CPU helpers
+// ===========================================================================
+
+fn Gb.fetch8(mut g: Gb) -> u8 {
+    let v = g.read8(g.cpu.pc)
+    g.cpu.pc = g.cpu.pc.wrapping_add(1u16)
+    v
+}
+
+@overflow(wrap)
+fn Gb.fetch16(mut g: Gb) -> u16 {
+    let lo = g.fetch8().to_u16()
+    let hi = g.fetch8().to_u16()
+    (hi << 8u16) | lo
+}
+
+fn Gb.get_bc(g: Gb) -> u16 { (g.cpu.b.to_u16() << 8u16) | g.cpu.c.to_u16() }
+fn Gb.get_de(g: Gb) -> u16 { (g.cpu.d.to_u16() << 8u16) | g.cpu.e.to_u16() }
+fn Gb.get_hl(g: Gb) -> u16 { (g.cpu.h.to_u16() << 8u16) | g.cpu.l.to_u16() }
+
+fn Gb.set_bc(mut g: Gb, v: u16) { g.cpu.b = (v >> 8u16).to_u8(); g.cpu.c = v.to_u8() }
+fn Gb.set_de(mut g: Gb, v: u16) { g.cpu.d = (v >> 8u16).to_u8(); g.cpu.e = v.to_u8() }
+fn Gb.set_hl(mut g: Gb, v: u16) { g.cpu.h = (v >> 8u16).to_u8(); g.cpu.l = v.to_u8() }
+
+fn Gb.get_rp(g: Gb, p: u8) -> u16 {
+    match p {
+        0u8 => g.get_bc()
+        1u8 => g.get_de()
+        2u8 => g.get_hl()
+        _ => g.cpu.sp
+    }
+}
+
+fn Gb.set_rp(mut g: Gb, p: u8, v: u16) {
+    match p {
+        0u8 => g.set_bc(v)
+        1u8 => g.set_de(v)
+        2u8 => g.set_hl(v)
+        _ => { g.cpu.sp = v }
+    }
+}
+
+fn Gb.get_rp2(g: Gb, p: u8) -> u16 {
+    match p {
+        0u8 => g.get_bc()
+        1u8 => g.get_de()
+        2u8 => g.get_hl()
+        _ => (g.cpu.a.to_u16() << 8u16) | (g.cpu.f & 0xF0u8).to_u16()
+    }
+}
+
+fn Gb.set_rp2(mut g: Gb, p: u8, v: u16) {
+    match p {
+        0u8 => g.set_bc(v)
+        1u8 => g.set_de(v)
+        2u8 => g.set_hl(v)
+        _ => {
+            g.cpu.a = (v >> 8u16).to_u8()
+            g.cpu.f = v.to_u8() & 0xF0u8
+        }
+    }
+}
+
+fn Gb.get_r8(g: Gb, idx: u8) -> u8 {
+    match idx {
+        0u8 => g.cpu.b
+        1u8 => g.cpu.c
+        2u8 => g.cpu.d
+        3u8 => g.cpu.e
+        4u8 => g.cpu.h
+        5u8 => g.cpu.l
+        6u8 => g.read8(g.get_hl())
+        _ => g.cpu.a
+    }
+}
+
+fn Gb.set_r8(mut g: Gb, idx: u8, v: u8) {
+    match idx {
+        0u8 => { g.cpu.b = v }
+        1u8 => { g.cpu.c = v }
+        2u8 => { g.cpu.d = v }
+        3u8 => { g.cpu.e = v }
+        4u8 => { g.cpu.h = v }
+        5u8 => { g.cpu.l = v }
+        6u8 => g.write8(g.get_hl(), v)
+        _ => { g.cpu.a = v }
+    }
+}
+
+@overflow(wrap)
+fn Gb.push16(mut g: Gb, v: u16) {
+    g.cpu.sp = g.cpu.sp.wrapping_sub(1u16)
+    g.write8(g.cpu.sp, (v >> 8u16).to_u8())
+    g.cpu.sp = g.cpu.sp.wrapping_sub(1u16)
+    g.write8(g.cpu.sp, v.to_u8())
+}
+
+@overflow(wrap)
+fn Gb.pop16(mut g: Gb) -> u16 {
+    let lo = g.read8(g.cpu.sp).to_u16()
+    g.cpu.sp = g.cpu.sp.wrapping_add(1u16)
+    let hi = g.read8(g.cpu.sp).to_u16()
+    g.cpu.sp = g.cpu.sp.wrapping_add(1u16)
+    (hi << 8u16) | lo
+}
+
+fn Gb.cond(g: Gb, cc: u8) -> bool {
+    match cc {
+        0u8 => (g.cpu.f & 0x80u8) == 0u8
+        1u8 => (g.cpu.f & 0x80u8) != 0u8
+        2u8 => (g.cpu.f & 0x10u8) == 0u8
+        _ => (g.cpu.f & 0x10u8) != 0u8
+    }
+}
+
+@overflow(wrap)
+fn Gb.jump_rel(mut g: Gb, off: u8) {
+    g.cpu.pc = g.cpu.pc.wrapping_add(off.to_i8().to_i16().to_u16())
+}
+
+@overflow(wrap)
+fn Gb.sp_add(g: Gb, e: u8) -> (u16, bool, bool) {
+    let sp = g.cpu.sp
+    let eu = e.to_u16()
+    let h = ((sp & 0x000Fu16) + (eu & 0x000Fu16)) > 0x000Fu16
+    let c = ((sp & 0x00FFu16) + (eu & 0x00FFu16)) > 0x00FFu16
+    let r = sp.wrapping_add(e.to_i8().to_i16().to_u16())
+    (r, h, c)
+}
+
+@overflow(wrap)
+fn Gb.inc8(mut g: Gb, v: u8) -> u8 {
+    let r = v.wrapping_add(1u8)
+    g.cpu.f = pack_flags(r == 0u8, false, (v & 0x0Fu8) == 0x0Fu8, (g.cpu.f & 0x10u8) != 0u8)
+    r
+}
+
+@overflow(wrap)
+fn Gb.dec8(mut g: Gb, v: u8) -> u8 {
+    let r = v.wrapping_sub(1u8)
+    g.cpu.f = pack_flags(r == 0u8, true, (v & 0x0Fu8) == 0x00u8, (g.cpu.f & 0x10u8) != 0u8)
+    r
+}
+
+@overflow(wrap)
+fn Gb.add_hl(mut g: Gb, v: u16) {
+    let hl = g.get_hl()
+    let sum = hl.to_u32() + v.to_u32()
+    let h = ((hl & 0x0FFFu16) + (v & 0x0FFFu16)) > 0x0FFFu16
+    let c = sum > 0xFFFFu32
+    let z = (g.cpu.f & 0x80u8) != 0u8
+    g.set_hl(sum.to_u16())
+    g.cpu.f = pack_flags(z, false, h, c)
+}
+
+// ALU operation y (0 ADD, 1 ADC, 2 SUB, 3 SBC, 4 AND, 5 XOR, 6 OR, 7 CP).
+@overflow(wrap)
+fn Gb.alu_op(mut g: Gb, y: u8, v: u8) {
+    let a = g.cpu.a
+    let carry_flag = if (g.cpu.f & 0x10u8) != 0u8 { 1u8 } else { 0u8 }
+    if y == 0u8 || y == 1u8 {
+        // ADD ignores carry-in; ADC uses it.
+        let cin: u8 = if y == 1u8 { carry_flag } else { 0u8 }
+        let sum = a.to_u16() + v.to_u16() + cin.to_u16()
+        let r = sum.to_u8()
+        let h = ((a & 0x0Fu8).to_u16() + (v & 0x0Fu8).to_u16() + cin.to_u16()) > 0x0Fu16
+        g.cpu.a = r
+        g.cpu.f = pack_flags(r == 0u8, false, h, sum > 0xFFu16)
+    } else if y == 2u8 || y == 3u8 || y == 7u8 {
+        // SUB and CP ignore carry-in; SBC uses it.
+        let cin: u8 = if y == 3u8 { carry_flag } else { 0u8 }
+        let sub = v.to_u16() + cin.to_u16()
+        let r = a.wrapping_sub(v).wrapping_sub(cin)
+        let h = (a & 0x0Fu8).to_u16() < ((v & 0x0Fu8).to_u16() + cin.to_u16())
+        let c = a.to_u16() < sub
+        g.cpu.f = pack_flags(r == 0u8, true, h, c)
+        if y != 7u8 { g.cpu.a = r }
+    } else if y == 4u8 {
+        g.cpu.a = a & v
+        g.cpu.f = pack_flags(g.cpu.a == 0u8, false, true, false)
+    } else if y == 5u8 {
+        g.cpu.a = a ^ v
+        g.cpu.f = pack_flags(g.cpu.a == 0u8, false, false, false)
+    } else {
+        g.cpu.a = a | v
+        g.cpu.f = pack_flags(g.cpu.a == 0u8, false, false, false)
+    }
+}
+
+// ===========================================================================
+// CPU: main opcode decoder
+// ===========================================================================
+
+@overflow(wrap)
+fn Gb.exec(mut g: Gb, op: u8) -> u32 {
+    let x = op >> 6u8
+    let y = (op >> 3u8) & 0x07u8
+    let z = op & 0x07u8
+    let p = y >> 1u8
+    let q = y & 0x01u8
+
+    if x == 0u8 {
+        if z == 0u8 {
+            if y == 0u8 { return 1u32 } // NOP
+            if y == 1u8 { // LD (a16),SP
+                let addr = g.fetch16()
+                g.write8(addr, g.cpu.sp.to_u8())
+                g.write8(addr.wrapping_add(1u16), (g.cpu.sp >> 8u16).to_u8())
+                return 5u32
+            }
+            if y == 2u8 { // STOP (consume the padding byte)
+                g.cpu.pc = g.cpu.pc.wrapping_add(1u16)
+                return 1u32
+            }
+            if y == 3u8 { // JR r8
+                let off = g.fetch8()
+                g.jump_rel(off)
+                return 3u32
+            }
+            // JR cc,r8
+            let off = g.fetch8()
+            if g.cond(y - 4u8) {
+                g.jump_rel(off)
+                return 3u32
+            }
+            return 2u32
+        }
+        if z == 1u8 {
+            if q == 0u8 { // LD rr,d16
+                let v = g.fetch16()
+                g.set_rp(p, v)
+                return 3u32
+            }
+            // ADD HL,rr
+            let v = g.get_rp(p)
+            g.add_hl(v)
+            return 2u32
+        }
+        if z == 2u8 {
+            if q == 0u8 {
+                // LD (BC),A  LD (DE),A  LD (HL+),A  LD (HL-),A
+                let a = g.cpu.a
+                if p == 0u8 {
+                    g.write8(g.get_bc(), a)
+                } else if p == 1u8 {
+                    g.write8(g.get_de(), a)
+                } else if p == 2u8 {
+                    let hl = g.get_hl()
+                    g.write8(hl, a)
+                    g.set_hl(hl.wrapping_add(1u16))
+                } else {
+                    let hl = g.get_hl()
+                    g.write8(hl, a)
+                    g.set_hl(hl.wrapping_sub(1u16))
+                }
+                return 2u32
+            }
+            // LD A,(BC)  LD A,(DE)  LD A,(HL+)  LD A,(HL-)
+            if p == 0u8 {
+                g.cpu.a = g.read8(g.get_bc())
+            } else if p == 1u8 {
+                g.cpu.a = g.read8(g.get_de())
+            } else if p == 2u8 {
+                let hl = g.get_hl()
+                g.cpu.a = g.read8(hl)
+                g.set_hl(hl.wrapping_add(1u16))
+            } else {
+                let hl = g.get_hl()
+                g.cpu.a = g.read8(hl)
+                g.set_hl(hl.wrapping_sub(1u16))
+            }
+            return 2u32
+        }
+        if z == 3u8 {
+            let v = g.get_rp(p)
+            if q == 0u8 { g.set_rp(p, v.wrapping_add(1u16)) } else { g.set_rp(p, v.wrapping_sub(1u16)) }
+            return 2u32
+        }
+        if z == 4u8 { // INC r8
+            let v = g.get_r8(y)
+            let r = g.inc8(v)
+            g.set_r8(y, r)
+            if y == 6u8 { return 3u32 }
+            return 1u32
+        }
+        if z == 5u8 { // DEC r8
+            let v = g.get_r8(y)
+            let r = g.dec8(v)
+            g.set_r8(y, r)
+            if y == 6u8 { return 3u32 }
+            return 1u32
+        }
+        if z == 6u8 { // LD r8,d8
+            let v = g.fetch8()
+            g.set_r8(y, v)
+            if y == 6u8 { return 3u32 }
+            return 2u32
+        }
+        // z == 7: accumulator rotates and flag operations
+        if y == 0u8 { // RLCA
+            let a = g.cpu.a
+            let c = (a & 0x80u8) != 0u8
+            g.cpu.a = (a << 1u8) | (if c { 1u8 } else { 0u8 })
+            g.cpu.f = pack_flags(false, false, false, c)
+        } else if y == 1u8 { // RRCA
+            let a = g.cpu.a
+            let c = (a & 0x01u8) != 0u8
+            g.cpu.a = (a >> 1u8) | (if c { 0x80u8 } else { 0u8 })
+            g.cpu.f = pack_flags(false, false, false, c)
+        } else if y == 2u8 { // RLA
+            let a = g.cpu.a
+            let oldc = if (g.cpu.f & 0x10u8) != 0u8 { 1u8 } else { 0u8 }
+            let c = (a & 0x80u8) != 0u8
+            g.cpu.a = (a << 1u8) | oldc
+            g.cpu.f = pack_flags(false, false, false, c)
+        } else if y == 3u8 { // RRA
+            let a = g.cpu.a
+            let oldc = if (g.cpu.f & 0x10u8) != 0u8 { 0x80u8 } else { 0u8 }
+            let c = (a & 0x01u8) != 0u8
+            g.cpu.a = (a >> 1u8) | oldc
+            g.cpu.f = pack_flags(false, false, false, c)
+        } else if y == 4u8 { // DAA
+            g.daa()
+        } else if y == 5u8 { // CPL
+            g.cpu.a = g.cpu.a ^ 0xFFu8
+            g.cpu.f = (g.cpu.f & 0xB0u8) | 0x60u8
+        } else if y == 6u8 { // SCF
+            g.cpu.f = (g.cpu.f & 0x80u8) | 0x10u8
+        } else { // CCF
+            let c = (g.cpu.f & 0x10u8) == 0u8
+            g.cpu.f = (g.cpu.f & 0x80u8) | (if c { 0x10u8 } else { 0u8 })
+        }
+        return 1u32
+    }
+
+    if x == 1u8 { // LD r8,r8  (0x76 is HALT)
+        if y == 6u8 && z == 6u8 {
+            let pending = g.ie_reg & g.if_reg & 0x1Fu8
+            // EI; HALT: the delayed EI takes effect as HALT completes, so the CPU
+            // halts and wakes through the interrupt instead of hitting the HALT bug.
+            let ime_effective = g.cpu.ime || g.cpu.ime_delay > 0u8
+            if !ime_effective && pending != 0u8 {
+                g.cpu.halt_bug = true
+            } else {
+                g.cpu.halted = true
+            }
+            return 1u32
+        }
+        let v = g.get_r8(z)
+        g.set_r8(y, v)
+        if y == 6u8 || z == 6u8 { return 2u32 }
+        return 1u32
+    }
+
+    if x == 2u8 { // ALU A,r8
+        let v = g.get_r8(z)
+        g.alu_op(y, v)
+        if z == 6u8 { return 2u32 }
+        return 1u32
+    }
+
+    // x == 3
+    if z == 0u8 {
+        if y < 4u8 { // RET cc
+            if g.cond(y) {
+                let addr = g.pop16()
+                g.cpu.pc = addr
+                return 5u32
+            }
+            return 2u32
+        }
+        if y == 4u8 { // LDH (a8),A
+            let off = g.fetch8().to_u16()
+            g.write8(0xFF00u16 | off, g.cpu.a)
+            return 3u32
+        }
+        if y == 5u8 { // ADD SP,r8
+            let e = g.fetch8()
+            let (r, h, c) = g.sp_add(e)
+            g.cpu.sp = r
+            g.cpu.f = pack_flags(false, false, h, c)
+            return 4u32
+        }
+        if y == 6u8 { // LDH A,(a8)
+            let off = g.fetch8().to_u16()
+            g.cpu.a = g.read8(0xFF00u16 | off)
+            return 3u32
+        }
+        // LD HL,SP+r8
+        let e = g.fetch8()
+        let (r, h, c) = g.sp_add(e)
+        g.set_hl(r)
+        g.cpu.f = pack_flags(false, false, h, c)
+        return 3u32
+    }
+    if z == 1u8 {
+        if q == 0u8 { // POP rr
+            let v = g.pop16()
+            g.set_rp2(p, v)
+            return 3u32
+        }
+        if y == 1u8 { // RET
+            let addr = g.pop16()
+            g.cpu.pc = addr
+            return 4u32
+        }
+        if y == 3u8 { // RETI
+            let addr = g.pop16()
+            g.cpu.pc = addr
+            g.cpu.ime = true
+            g.cpu.ime_delay = 0u8
+            return 4u32
+        }
+        if y == 5u8 { // JP HL
+            g.cpu.pc = g.get_hl()
+            return 1u32
+        }
+        // LD SP,HL
+        g.cpu.sp = g.get_hl()
+        return 2u32
+    }
+    if z == 2u8 {
+        if y < 4u8 { // JP cc,a16
+            let addr = g.fetch16()
+            if g.cond(y) {
+                g.cpu.pc = addr
+                return 4u32
+            }
+            return 3u32
+        }
+        if y == 4u8 { // LD (C),A
+            g.write8(0xFF00u16 | g.cpu.c.to_u16(), g.cpu.a)
+            return 2u32
+        }
+        if y == 5u8 { // LD (a16),A
+            let addr = g.fetch16()
+            g.write8(addr, g.cpu.a)
+            return 4u32
+        }
+        if y == 6u8 { // LD A,(C)
+            g.cpu.a = g.read8(0xFF00u16 | g.cpu.c.to_u16())
+            return 2u32
+        }
+        // LD A,(a16)
+        let addr = g.fetch16()
+        g.cpu.a = g.read8(addr)
+        return 4u32
+    }
+    if z == 3u8 {
+        if y == 0u8 { // JP a16
+            let addr = g.fetch16()
+            g.cpu.pc = addr
+            return 4u32
+        }
+        if y == 1u8 { // CB prefix
+            return g.exec_cb()
+        }
+        if y == 6u8 { // DI
+            g.cpu.ime = false
+            g.cpu.ime_delay = 0u8
+            return 1u32
+        }
+        if y == 7u8 { // EI
+            g.cpu.ime_delay = 2u8
+            return 1u32
+        }
+        return 1u32 // undefined opcode: treat as NOP
+    }
+    if z == 4u8 {
+        if y < 4u8 { // CALL cc,a16
+            let addr = g.fetch16()
+            if g.cond(y) {
+                let pc = g.cpu.pc
+                g.push16(pc)
+                g.cpu.pc = addr
+                return 6u32
+            }
+            return 3u32
+        }
+        return 1u32
+    }
+    if z == 5u8 {
+        if q == 0u8 { // PUSH rr
+            let v = g.get_rp2(p)
+            g.push16(v)
+            return 4u32
+        }
+        if y == 1u8 { // CALL a16
+            let addr = g.fetch16()
+            let pc = g.cpu.pc
+            g.push16(pc)
+            g.cpu.pc = addr
+            return 6u32
+        }
+        return 1u32
+    }
+    if z == 6u8 { // ALU A,d8
+        let v = g.fetch8()
+        g.alu_op(y, v)
+        return 2u32
+    }
+    // RST y*8
+    let pc = g.cpu.pc
+    g.push16(pc)
+    g.cpu.pc = y.to_u16() * 8u16
+    4u32
+}
+
+@overflow(wrap)
+fn Gb.daa(mut g: Gb) {
+    let a = g.cpu.a
+    let n = (g.cpu.f & 0x40u8) != 0u8
+    let h = (g.cpu.f & 0x20u8) != 0u8
+    let carry = (g.cpu.f & 0x10u8) != 0u8
+    let adjust = 0u8
+    if !n {
+        if carry || a > 0x99u8 {
+            adjust |= 0x60u8
+            carry = true
+        }
+        if h || (a & 0x0Fu8) > 0x09u8 { adjust |= 0x06u8 }
+        g.cpu.a = a.wrapping_add(adjust)
+    } else {
+        if carry { adjust |= 0x60u8 }
+        if h { adjust |= 0x06u8 }
+        g.cpu.a = a.wrapping_sub(adjust)
+    }
+    g.cpu.f = pack_flags(g.cpu.a == 0u8, n, false, carry)
+}
+
+@overflow(wrap)
+fn Gb.exec_cb(mut g: Gb) -> u32 {
+    let op = g.fetch8()
+    let x = op >> 6u8
+    let y = (op >> 3u8) & 0x07u8
+    let z = op & 0x07u8
+    let v = g.get_r8(z)
+    if x == 0u8 {
+        let oldc = if (g.cpu.f & 0x10u8) != 0u8 { 1u8 } else { 0u8 }
+        let r = 0u8
+        let c = false
+        if y == 0u8 { // RLC
+            c = (v & 0x80u8) != 0u8
+            r = (v << 1u8) | (if c { 1u8 } else { 0u8 })
+        } else if y == 1u8 { // RRC
+            c = (v & 0x01u8) != 0u8
+            r = (v >> 1u8) | (if c { 0x80u8 } else { 0u8 })
+        } else if y == 2u8 { // RL
+            c = (v & 0x80u8) != 0u8
+            r = (v << 1u8) | oldc
+        } else if y == 3u8 { // RR
+            c = (v & 0x01u8) != 0u8
+            r = (v >> 1u8) | (oldc << 7u8)
+        } else if y == 4u8 { // SLA
+            c = (v & 0x80u8) != 0u8
+            r = v << 1u8
+        } else if y == 5u8 { // SRA
+            c = (v & 0x01u8) != 0u8
+            r = (v >> 1u8) | (v & 0x80u8)
+        } else if y == 6u8 { // SWAP
+            c = false
+            r = (v << 4u8) | (v >> 4u8)
+        } else { // SRL
+            c = (v & 0x01u8) != 0u8
+            r = v >> 1u8
+        }
+        g.cpu.f = pack_flags(r == 0u8, false, false, c)
+        g.set_r8(z, r)
+        if z == 6u8 { return 4u32 }
+        return 2u32
+    }
+    if x == 1u8 { // BIT y,r8
+        let zero = ((v >> y) & 1u8) == 0u8
+        g.cpu.f = (g.cpu.f & 0x10u8) | 0x20u8 | (if zero { 0x80u8 } else { 0u8 })
+        if z == 6u8 { return 3u32 }
+        return 2u32
+    }
+    let mask = 1u8 << y
+    if x == 2u8 { // RES
+        g.set_r8(z, v & (mask ^ 0xFFu8))
+    } else { // SET
+        g.set_r8(z, v | mask)
+    }
+    if z == 6u8 { return 4u32 }
+    2u32
+}
+
+// ===========================================================================
+// PPU
+// ===========================================================================
+
+@overflow(wrap)
+fn Gb.ppu_tick(mut g: Gb) {
+    g.ppu_dots += 1u16
+    if g.ppu_dots >= 456u16 {
+        g.ppu_dots = 0u16
+        g.ly = g.ly.wrapping_add(1u8)
+        if g.ly == 144u8 {
+            g.ppu_mode = 1u8
+            g.if_reg |= 0x01u8
+            g.frame_count = g.frame_count.wrapping_add(1u64)
+            g.frame_ready = true
+        } else if g.ly >= 154u8 {
+            g.ly = 0u8
+            g.ppu_mode = 2u8
+            g.win_line = 0u8
+        } else if g.ly < 144u8 {
+            g.ppu_mode = 2u8
+        }
+        g.update_stat_line()
+        return
+    }
+    if g.ly < 144u8 {
+        if g.ppu_mode == 2u8 && g.ppu_dots == 80u16 {
+            g.ppu_mode = 3u8
+            g.update_stat_line()
+        } else if g.ppu_mode == 3u8 && g.ppu_dots == 252u16 {
+            g.render_scanline(g.ly)
+            g.ppu_mode = 0u8
+            g.update_stat_line()
+        }
+    }
+}
+
+fn Gb.update_stat_line(mut g: Gb) {
+    let line = false
+    if g.lcd_on {
+        let en = g.stat_enable
+        let lyc_hit = g.ly == g.lyc
+        line = ((en & 0x40u8) != 0u8 && lyc_hit)
+            || ((en & 0x20u8) != 0u8 && g.ppu_mode == 2u8)
+            || ((en & 0x10u8) != 0u8 && g.ppu_mode == 1u8)
+            || ((en & 0x08u8) != 0u8 && g.ppu_mode == 0u8)
+    }
+    if line && !g.stat_line { g.if_reg |= 0x02u8 }
+    g.stat_line = line
+}
+
+@overflow(wrap)
+fn Gb.bg_pixel(g: Gb, map_base: u32, signed_tiles: bool, tx: u32, ty: u32, px: u32, py: u32) -> u32 {
+    let map_index = (map_base + ty * 32u32 + tx) & 0x1FFFu32
+    let tile = g.vram[map_index.to_u64()].to_u32()
+    let data_off: u32 = if signed_tiles {
+        (0x1000i32 + (tile.to_i8().to_i32()) * 16i32).to_u32() & 0x1FFFu32
+    } else {
+        (tile * 16u32) & 0x1FFFu32
+    }
+    let row = (data_off + py * 2u32) & 0x1FFFu32
+    let lo = g.vram[row.to_u64()].to_u32()
+    let hi = g.vram[(row + 1u32).to_u64()].to_u32()
+    let bit = 7u32 - px
+    ((lo >> bit) & 1u32) | (((hi >> bit) & 1u32) << 1u32)
+}
+
+@overflow(wrap)
+fn Gb.render_scanline(mut g: Gb, line: u8) {
+    let ly = line.to_u32()
+    let lcdc = g.lcdc
+    let bg_enabled = (lcdc & 0x01u8) != 0u8
+    let win_enabled = bg_enabled && ((lcdc & 0x20u8) != 0u8)
+    let sprite_enabled = (lcdc & 0x02u8) != 0u8
+    let sprite_h: u32 = if (lcdc & 0x04u8) != 0u8 { 16u32 } else { 8u32 }
+    let win_map_base: u32 = if (lcdc & 0x40u8) != 0u8 { 0x1C00u32 } else { 0x1800u32 }
+    let bg_map_base: u32 = if (lcdc & 0x08u8) != 0u8 { 0x1C00u32 } else { 0x1800u32 }
+    let signed_tiles = (lcdc & 0x10u8) == 0u8
+    let scx = g.scx.to_u32()
+    let scy = g.scy.to_u32()
+    let wx = g.wx.to_u32()
+    let wy = g.wy.to_u32()
+    let win_active = win_enabled && ly >= wy && wx <= 166u32
+    let bg_y = (ly + scy) & 0xFFu32
+    let win_y = g.win_line.to_u32()
+    let win_x_offset = 7u32;
+
+    // Pick the first ten sprites that cover this line (OAM order).
+    let sel: [u8; 10] = [0u8; 10]
+    let count = 0u32
+    if sprite_enabled {
+        let i = 0u32
+        while i < 40u32 {
+            let oy = g.oam[(i * 4u32).to_u64()].to_u32()
+            let top = oy
+            let bottom = oy + sprite_h
+            let sy = ly + 16u32
+            if sy >= top && sy < bottom && count < 10u32 {
+                sel[count.to_u64()] = i.to_u8()
+                count += 1u32
+            }
+            i += 1u32
+        }
+        // Insertion sort by X, then OAM index.
+        let a = 1u32
+        while a < count {
+            let key = sel[a.to_u64()]
+            let kx = g.oam[(key.to_u32() * 4u32 + 1u32).to_u64()]
+            let b = a
+            while b > 0u32 {
+                let prev = sel[(b - 1u32).to_u64()]
+                let pxv = g.oam[(prev.to_u32() * 4u32 + 1u32).to_u64()]
+                let pxi = prev.to_u32()
+                let kxi = key.to_u32()
+                if pxv > kx || (pxv == kx && pxi > kxi) {
+                    sel[b.to_u64()] = prev
+                    b -= 1u32
+                } else {
+                    break
+                }
+            }
+            sel[b.to_u64()] = key
+            a += 1u32
+        }
+    }
+
+    let obp0 = g.obp0
+    let obp1 = g.obp1
+    let bgp = g.bgp
+    let x = 0u32
+    while x < 160u32 {
+        let color_idx = 0u32
+        if bg_enabled {
+            let use_win = win_active && (x + 7u32) >= wx
+            if use_win {
+                let pxv = (x + win_x_offset - wx) & 0xFFu32
+                color_idx = g.bg_pixel(win_map_base, signed_tiles, pxv >> 3u32, win_y >> 3u32, pxv & 7u32, win_y & 7u32)
+            } else {
+                let pxv = (x + scx) & 0xFFu32
+                color_idx = g.bg_pixel(bg_map_base, signed_tiles, pxv >> 3u32, bg_y >> 3u32, pxv & 7u32, bg_y & 7u32)
+            }
+        }
+        let shade: u8 = if bg_enabled { (bgp >> (color_idx * 2u32).to_u8()) & 3u8 } else { 0u8 }
+
+        // Sprites
+        let s = 0u32
+        while s < count {
+            let idx = sel[s.to_u64()].to_u32()
+            let base = idx * 4u32
+            let ox = g.oam[(base + 1u32).to_u64()].to_u32()
+            let left = ox
+            let sx = x + 8u32
+            if sx >= left && sx < left + 8u32 {
+                let oy = g.oam[base.to_u64()].to_u32()
+                let attrs = g.oam[(base + 3u32).to_u64()]
+                let row = (ly + 16u32) - oy
+                let col = sx - left
+                if (attrs & 0x40u8) != 0u8 { row = sprite_h - 1u32 - row }
+                if (attrs & 0x20u8) != 0u8 { col = 7u32 - col }
+                let tile = g.oam[(base + 2u32).to_u64()].to_u32()
+                if sprite_h == 16u32 {
+                    tile &= 0xFEu32
+                    if row >= 8u32 { tile += 1u32; row -= 8u32 }
+                }
+                let srow = (tile * 16u32 + row * 2u32) & 0x1FFFu32
+                let lo = g.vram[srow.to_u64()].to_u32()
+                let hi = g.vram[(srow + 1u32).to_u64()].to_u32()
+                let bit = 7u32 - col
+                let sc = ((lo >> bit) & 1u32) | (((hi >> bit) & 1u32) << 1u32)
+                if sc != 0u32 {
+                    let pal = if (attrs & 0x10u8) != 0u8 { obp1 } else { obp0 }
+                    let ss: u8 = (pal >> (sc * 2u32).to_u8()) & 3u8
+                    let behind = (attrs & 0x80u8) != 0u8
+                    if !(behind && color_idx != 0u32) { shade = ss }
+                    s = count // first opaque sprite wins
+                }
+            }
+            s += 1u32
+        }
+        g.fb[(ly * 160u32 + x).to_u64()] = shade
+        x += 1u32
+    }
+    if win_active { g.win_line = g.win_line.wrapping_add(1u8) }
+}
+
+// ===========================================================================
+// Public read-only helpers for the UI and tests
+// ===========================================================================
+
+pub fn Gb.pixel(g: Gb, x: u32, y: u32) -> u8 {
+    if x >= 160u32 || y >= 144u32 { return 0u8 }
+    g.fb[(y * 160u32 + x).to_u64()]
+}
+
+pub fn Gb.fb_len() -> u64 { FB_LEN }
+
+pub fn Gb.vram_read(g: Gb, offset: u64) -> u8 {
+    if offset < 8192u64 { g.vram[offset] } else { 0u8 }
+}
+
+pub fn Gb.wram_read(g: Gb, offset: u64) -> u8 {
+    if offset < 8192u64 { g.wram[offset] } else { 0u8 }
+}
+
+pub fn Gb.oam_read(g: Gb, offset: u64) -> u8 {
+    if offset < 160u64 { g.oam[offset] } else { 0u8 }
+}
+
+pub fn Gb.mode(g: Gb) -> u8 { g.ppu_mode }
+pub fn Gb.ly_value(g: Gb) -> u8 { g.ly }
+pub fn Gb.lcd_enabled(g: Gb) -> bool { g.lcd_on }
+pub fn Gb.if_value(g: Gb) -> u8 { g.if_reg }
+pub fn Gb.ie_value(g: Gb) -> u8 { g.ie_reg }
+pub fn Gb.reg_a(g: Gb) -> u8 { g.cpu.a }
+pub fn Gb.reg_f(g: Gb) -> u8 { g.cpu.f }
+pub fn Gb.reg_pc(g: Gb) -> u16 { g.cpu.pc }
+pub fn Gb.reg_sp(g: Gb) -> u16 { g.cpu.sp }

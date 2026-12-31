@@ -1,0 +1,481 @@
+/// DMG audio processing unit: two square channels, wave channel, noise channel,
+/// frame sequencer and a 44.1 kHz stereo sample buffer drained by the web host.
+namespace bloodboy.gb
+
+@overflow(wrap)
+pub fn Gb.apu_reset(mut g: Gb) {
+    g.apu_pcm = []
+    g.apu_read = 0u64
+    g.apu_an_acc = 0u32
+    g.apu_since = 0u32
+    g.apu_fs_dots = 0u32
+    g.apu_fs_step = 0u8
+    let i = 0u64
+    while i < 22u64 { g.apu_regs[i] = 0u8; i += 1u64 }
+    g.apu_clear_channels()
+}
+
+fn Gb.apu_clear_channels(mut g: Gb) {
+    g.a1_on = false
+    g.a1_dac = false
+    g.a1_len = 0u8
+    g.a1_len_en = false
+    g.a1_duty = 0u8
+    g.a1_phase = 0u32
+    g.a1_freq = 0u16
+    g.a1_vol = 0u8
+    g.a1_env_dir = false
+    g.a1_env_period = 0u8
+    g.a1_env_timer = 0u8
+    g.a1_sw_period = 0u8
+    g.a1_sw_dir = false
+    g.a1_sw_shift = 0u8
+    g.a1_sw_timer = 0u8
+    g.a1_sw_en = false
+    g.a1_sw_shadow = 0u16
+    g.a2_on = false
+    g.a2_dac = false
+    g.a2_len = 0u8
+    g.a2_len_en = false
+    g.a2_duty = 0u8
+    g.a2_phase = 0u32
+    g.a2_freq = 0u16
+    g.a2_vol = 0u8
+    g.a2_env_dir = false
+    g.a2_env_period = 0u8
+    g.a2_env_timer = 0u8
+    g.a3_on = false
+    g.a3_dac = false
+    g.a3_len = 0u16
+    g.a3_len_en = false
+    g.a3_freq = 0u16
+    g.a3_pos = 0u8
+    g.a3_timer = 0u32
+    g.a4_on = false
+    g.a4_dac = false
+    g.a4_len = 0u8
+    g.a4_len_en = false
+    g.a4_vol = 0u8
+    g.a4_env_dir = false
+    g.a4_env_period = 0u8
+    g.a4_env_timer = 0u8
+    g.a4_timer = 0u32
+    g.a4_lfsr = 0x7FFFu16
+    g.a4_shift = 0u8
+    g.a4_width = false
+    g.a4_div = 0u8
+}
+
+@overflow(wrap)
+fn Gb.apu_power_off(mut g: Gb) {
+    let i = 0u64
+    while i < 22u64 { g.apu_regs[i] = 0u8; i += 1u64 }
+    g.apu_clear_channels()
+    g.apu_an_acc = 0u32
+    g.apu_since = 0u32
+    g.apu_fs_dots = 0u32
+    g.apu_fs_step = 0u8
+}
+
+fn Gb.apu_power_on(mut g: Gb) {
+    g.apu_clear_channels()
+    g.apu_an_acc = 0u32
+    g.apu_since = 0u32
+    g.apu_fs_dots = 0u32
+    g.apu_fs_step = 0u8
+}
+
+@overflow(wrap)
+fn Gb.apu_write(mut g: Gb, a: u32, val: u8) {
+    let idx = (a - 0xFF10u32).to_u64()
+    if a >= 0xFF30u32 {
+        g.apu_regs[idx] = val
+        return
+    }
+    if a == 0xFF10u32 { g.apu_regs[idx] = val & 0x7Fu8; return }
+    if a == 0xFF1Au32 {
+        g.apu_regs[idx] = val & 0x7Fu8
+        g.a3_dac = (val & 0x80u8) != 0u8
+        if !g.a3_dac { g.a3_on = false }
+        return
+    }
+    g.apu_regs[idx] = val
+    if a == 0xFF12u32 {
+        g.a1_dac = (val & 0xF8u8) != 0u8
+        if !g.a1_dac { g.a1_on = false }
+    }
+    if a == 0xFF17u32 {
+        g.a2_dac = (val & 0xF8u8) != 0u8
+        if !g.a2_dac { g.a2_on = false }
+    }
+    if a == 0xFF21u32 {
+        g.a4_dac = (val & 0xF8u8) != 0u8
+        if !g.a4_dac { g.a4_on = false }
+    }
+    if a == 0xFF11u32 { g.a1_duty = (val >> 6u8) & 3u8 }
+    if a == 0xFF16u32 { g.a2_duty = (val >> 6u8) & 3u8 }
+    if a == 0xFF13u32 || a == 0xFF14u32 {
+        let r13 = g.apu_regs[3u64]
+        let r14 = g.apu_regs[4u64]
+        g.a1_freq = r13.to_u16() | ((r14 & 7u8).to_u16() << 8u16)
+    }
+    if a == 0xFF18u32 || a == 0xFF19u32 {
+        let r23 = g.apu_regs[8u64]
+        let r24 = g.apu_regs[9u64]
+        g.a2_freq = r23.to_u16() | ((r24 & 7u8).to_u16() << 8u16)
+    }
+    if a == 0xFF1Du32 || a == 0xFF1Eu32 {
+        let r33 = g.apu_regs[0x0Du64]
+        let r34 = g.apu_regs[0x0Eu64]
+        g.a3_freq = r33.to_u16() | ((r34 & 7u8).to_u16() << 8u16)
+    }
+    if a == 0xFF14u32 && (val & 0x80u8) != 0u8 { g.a1_trigger() }
+    if a == 0xFF19u32 && (val & 0x80u8) != 0u8 { g.a2_trigger() }
+    if a == 0xFF1Eu32 && (val & 0x80u8) != 0u8 { g.a3_trigger() }
+    if a == 0xFF23u32 && (val & 0x80u8) != 0u8 { g.a4_trigger() }
+}
+
+@overflow(wrap)
+fn Gb.a1_trigger(mut g: Gb) {
+    let r10 = g.apu_regs[0u64]
+    let r11 = g.apu_regs[1u64]
+    let r12 = g.apu_regs[2u64]
+    let r13 = g.apu_regs[3u64]
+    let r14 = g.apu_regs[4u64]
+    g.a1_duty = (r11 >> 6u8) & 3u8
+    g.a1_len = 64u8 - (r11 & 0x3Fu8)
+    g.a1_len_en = (r14 & 0x40u8) != 0u8
+    g.a1_freq = r13.to_u16() | ((r14 & 7u8).to_u16() << 8u16)
+    g.a1_vol = (r12 >> 4u8) & 0x0Fu8
+    g.a1_env_dir = (r12 & 0x08u8) != 0u8
+    g.a1_env_period = r12 & 7u8
+    g.a1_env_timer = g.a1_env_period
+    g.a1_dac = (r12 & 0xF8u8) != 0u8
+    g.a1_phase = 0u32
+    g.a1_on = g.a1_dac
+    g.a1_sw_period = (r10 >> 4u8) & 7u8
+    g.a1_sw_dir = (r10 & 0x08u8) != 0u8
+    g.a1_sw_shift = r10 & 7u8
+    g.a1_sw_shadow = g.a1_freq
+    g.a1_sw_timer = if g.a1_sw_period == 0u8 { 8u8 } else { g.a1_sw_period }
+    g.a1_sw_en = (g.a1_sw_period != 0u8) || (g.a1_sw_shift != 0u8)
+    if g.a1_sw_shift != 0u8 {
+        let delta = g.a1_sw_shadow >> g.a1_sw_shift.to_u16()
+        let nf = if g.a1_sw_dir { g.a1_sw_shadow - delta } else { g.a1_sw_shadow + delta }
+        if nf > 2047u16 { g.a1_on = false }
+    }
+}
+
+@overflow(wrap)
+fn Gb.a2_trigger(mut g: Gb) {
+    let r21 = g.apu_regs[0x06u64]
+    let r22 = g.apu_regs[0x07u64]
+    let r23 = g.apu_regs[0x08u64]
+    let r24 = g.apu_regs[0x09u64]
+    g.a2_duty = (r21 >> 6u8) & 3u8
+    g.a2_len = 64u8 - (r21 & 0x3Fu8)
+    g.a2_len_en = (r24 & 0x40u8) != 0u8
+    g.a2_freq = r23.to_u16() | ((r24 & 7u8).to_u16() << 8u16)
+    g.a2_vol = (r22 >> 4u8) & 0x0Fu8
+    g.a2_env_dir = (r22 & 0x08u8) != 0u8
+    g.a2_env_period = r22 & 7u8
+    g.a2_env_timer = g.a2_env_period
+    g.a2_dac = (r22 & 0xF8u8) != 0u8
+    g.a2_phase = 0u32
+    g.a2_on = g.a2_dac
+}
+
+@overflow(wrap)
+fn Gb.a3_trigger(mut g: Gb) {
+    let r30 = g.apu_regs[0x0Au64]
+    let r31 = g.apu_regs[0x0Bu64]
+    let r34 = g.apu_regs[0x0Eu64]
+    g.a3_dac = (r30 & 0x80u8) != 0u8
+    g.a3_len = 256u16 - r31.to_u16()
+    g.a3_len_en = (r34 & 0x40u8) != 0u8
+    g.a3_freq = g.apu_regs[0x0Du64].to_u16() | ((r34 & 7u8).to_u16() << 8u16)
+    g.a3_pos = 0u8
+    g.a3_timer = 0u32
+    g.a3_on = g.a3_dac
+}
+
+@overflow(wrap)
+fn Gb.a4_trigger(mut g: Gb) {
+    let r41 = g.apu_regs[0x10u64]
+    let r42 = g.apu_regs[0x11u64]
+    let r43 = g.apu_regs[0x12u64]
+    let r44 = g.apu_regs[0x13u64]
+    g.a4_len = 64u8 - (r41 & 0x3Fu8)
+    g.a4_len_en = (r44 & 0x40u8) != 0u8
+    g.a4_vol = (r42 >> 4u8) & 0x0Fu8
+    g.a4_env_dir = (r42 & 0x08u8) != 0u8
+    g.a4_env_period = r42 & 7u8
+    g.a4_env_timer = g.a4_env_period
+    g.a4_dac = (r42 & 0xF8u8) != 0u8
+    g.a4_shift = (r43 >> 4u8) & 0x0Fu8
+    g.a4_width = (r43 & 0x08u8) != 0u8
+    g.a4_div = r43 & 7u8
+    g.a4_timer = 0u32
+    g.a4_lfsr = 0x7FFFu16
+    g.a4_on = g.a4_dac
+}
+
+@overflow(wrap)
+fn Gb.a1_sweep_clock(mut g: Gb) {
+    if g.a1_sw_timer > 0u8 { g.a1_sw_timer -= 1u8 }
+    if g.a1_sw_timer == 0u8 {
+        g.a1_sw_timer = if g.a1_sw_period == 0u8 { 8u8 } else { g.a1_sw_period }
+        if g.a1_sw_en && g.a1_sw_shift != 0u8 && g.a1_on {
+            let delta = g.a1_sw_shadow >> g.a1_sw_shift.to_u16()
+            let nf = if g.a1_sw_dir { g.a1_sw_shadow - delta } else { g.a1_sw_shadow + delta }
+            if nf > 2047u16 {
+                g.a1_on = false
+            } else {
+                g.a1_sw_shadow = nf
+                g.a1_freq = nf
+                g.apu_regs[3u64] = nf.to_u8()
+                g.apu_regs[4u64] = (g.apu_regs[4u64] & 0xF8u8) | ((nf >> 8u16).to_u8() & 7u8)
+                let d2 = nf >> g.a1_sw_shift.to_u16()
+                let nf2 = if g.a1_sw_dir { nf - d2 } else { nf + d2 }
+                if nf2 > 2047u16 { g.a1_on = false }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn Gb.a1_env_clock(mut g: Gb) {
+    if g.a1_env_period == 0u8 { return }
+    if g.a1_env_timer > 0u8 { g.a1_env_timer -= 1u8 }
+    if g.a1_env_timer == 0u8 {
+        g.a1_env_timer = g.a1_env_period
+        if g.a1_env_dir {
+            if g.a1_vol < 15u8 { g.a1_vol += 1u8 }
+        } else {
+            if g.a1_vol > 0u8 { g.a1_vol -= 1u8 }
+        }
+    }
+}
+
+@overflow(wrap)
+fn Gb.a2_env_clock(mut g: Gb) {
+    if g.a2_env_period == 0u8 { return }
+    if g.a2_env_timer > 0u8 { g.a2_env_timer -= 1u8 }
+    if g.a2_env_timer == 0u8 {
+        g.a2_env_timer = g.a2_env_period
+        if g.a2_env_dir {
+            if g.a2_vol < 15u8 { g.a2_vol += 1u8 }
+        } else {
+            if g.a2_vol > 0u8 { g.a2_vol -= 1u8 }
+        }
+    }
+}
+
+@overflow(wrap)
+fn Gb.a4_env_clock(mut g: Gb) {
+    if g.a4_env_period == 0u8 { return }
+    if g.a4_env_timer > 0u8 { g.a4_env_timer -= 1u8 }
+    if g.a4_env_timer == 0u8 {
+        g.a4_env_timer = g.a4_env_period
+        if g.a4_env_dir {
+            if g.a4_vol < 15u8 { g.a4_vol += 1u8 }
+        } else {
+            if g.a4_vol > 0u8 { g.a4_vol -= 1u8 }
+        }
+    }
+}
+
+@overflow(wrap)
+fn Gb.apu_fs_clock(mut g: Gb) {
+    g.apu_fs_step = (g.apu_fs_step + 1u8) & 7u8
+    let s = g.apu_fs_step
+    if (s & 1u8) == 0u8 {
+        if g.a1_len_en && g.a1_len > 0u8 {
+            g.a1_len -= 1u8
+            if g.a1_len == 0u8 { g.a1_on = false }
+        }
+        if g.a2_len_en && g.a2_len > 0u8 {
+            g.a2_len -= 1u8
+            if g.a2_len == 0u8 { g.a2_on = false }
+        }
+        if g.a3_len_en && g.a3_len > 0u16 {
+            g.a3_len -= 1u16
+            if g.a3_len == 0u16 { g.a3_on = false }
+        }
+        if g.a4_len_en && g.a4_len > 0u8 {
+            g.a4_len -= 1u8
+            if g.a4_len == 0u8 { g.a4_on = false }
+        }
+    }
+    if s == 2u8 || s == 6u8 { g.a1_sweep_clock() }
+    if s == 7u8 {
+        g.a1_env_clock()
+        g.a2_env_clock()
+        g.a4_env_clock()
+    }
+}
+
+fn duty_high(duty: u8, step: u32) -> bool {
+    match duty & 3u8 {
+        0u8 => step == 7u32
+        1u8 => step < 2u32
+        2u8 => step < 4u32
+        _ => step < 6u32
+    }
+}
+
+@overflow(wrap)
+fn Gb.apu_clock_lfsr(mut g: Gb) {
+    let x = (g.a4_lfsr ^ (g.a4_lfsr >> 1u16)) & 1u16
+    g.a4_lfsr = (g.a4_lfsr >> 1u16) | (x << 14u16)
+    if g.a4_width {
+        g.a4_lfsr = (g.a4_lfsr & 0xFFBFu16) | (x << 6u16)
+    }
+}
+
+@overflow(wrap)
+fn Gb.apu_noise_period(g: Gb) -> u32 {
+    let div: u32 = match g.a4_div & 7u8 {
+        0u8 => 8u32
+        1u8 => 16u32
+        2u8 => 32u32
+        3u8 => 48u32
+        4u8 => 64u32
+        5u8 => 80u32
+        6u8 => 96u32
+        _ => 112u32
+    }
+    div << (g.a4_shift & 0x0Fu8).to_u32()
+}
+
+@overflow(wrap)
+fn Gb.apu_emit(mut g: Gb, ed: u32) {
+    // Wave channel sample sequencer
+    if g.a3_on {
+        let period = (2048u32 - g.a3_freq.to_u32()) * 2u32
+        g.a3_timer += ed
+        while g.a3_timer >= period {
+            g.a3_timer -= period
+            g.a3_pos = (g.a3_pos + 1u8) & 31u8
+        }
+    }
+    // Noise channel clock
+    if g.a4_on {
+        let period = g.apu_noise_period()
+        g.a4_timer += ed
+        while g.a4_timer >= period {
+            g.a4_timer -= period
+            g.apu_clock_lfsr()
+        }
+    }
+    // Frame sequencer (512 Hz = every 8192 dots)
+    g.apu_fs_dots += ed
+    while g.apu_fs_dots >= 8192u32 {
+        g.apu_fs_dots -= 8192u32
+        g.apu_fs_clock()
+    }
+    // Square channel phases
+    if g.a1_on && ed > 0u32 {
+        let period = 2048u32 - g.a1_freq.to_u32()
+        let adv = (ed.to_u64() * 134217728u64 / period.to_u64()).to_u32()
+        g.a1_phase = g.a1_phase.wrapping_add(adv)
+    }
+    if g.a2_on && ed > 0u32 {
+        let period = 2048u32 - g.a2_freq.to_u32()
+        let adv = (ed.to_u64() * 134217728u64 / period.to_u64()).to_u32()
+        g.a2_phase = g.a2_phase.wrapping_add(adv)
+    }
+    let nr50 = g.apu_regs[0x14u64]
+    let nr51 = g.apu_regs[0x15u64]
+    let vol_l = ((nr50 >> 4u8) & 7u8).to_i32() + 1i32
+    let vol_r = (nr50 & 7u8).to_i32() + 1i32
+    let sum_l = 0i32
+    let sum_r = 0i32
+    if g.a1_on && g.a1_dac {
+        let step = (g.a1_phase >> 29u32) & 7u32
+        let high = duty_high(g.a1_duty, step)
+        let s = if high { g.a1_vol.to_i32() } else { -g.a1_vol.to_i32() }
+        if (nr51 & 0x10u8) != 0u8 { sum_l += s }
+        if (nr51 & 0x01u8) != 0u8 { sum_r += s }
+    }
+    if g.a2_on && g.a2_dac {
+        let step = (g.a2_phase >> 29u32) & 7u32
+        let high = duty_high(g.a2_duty, step)
+        let s = if high { g.a2_vol.to_i32() } else { -g.a2_vol.to_i32() }
+        if (nr51 & 0x20u8) != 0u8 { sum_l += s }
+        if (nr51 & 0x02u8) != 0u8 { sum_r += s }
+    }
+    if g.a3_on && g.a3_dac {
+        let code = (g.apu_regs[0x0Cu64] >> 5u8) & 3u8
+        let idx = 0x20u64 + (g.a3_pos >> 1u8).to_u64()
+        let raw = g.apu_regs[idx]
+        let nibble = if (g.a3_pos & 1u8) == 0u8 { raw >> 4u8 } else { raw & 0x0Fu8 }
+        let s = if code == 0u8 {
+            0i32
+        } else {
+            let sh = (code - 1u8).to_u32()
+            let scaled = (nibble >> sh.to_u8()).to_i32()
+            let center = (8u32 >> sh).to_i32()
+            (scaled - center) * 2i32
+        }
+        if (nr51 & 0x40u8) != 0u8 { sum_l += s }
+        if (nr51 & 0x04u8) != 0u8 { sum_r += s }
+    }
+    if g.a4_on && g.a4_dac {
+        let high = (g.a4_lfsr & 1u16) == 0u16
+        let s = if high { g.a4_vol.to_i32() } else { -g.a4_vol.to_i32() }
+        if (nr51 & 0x80u8) != 0u8 { sum_l += s }
+        if (nr51 & 0x08u8) != 0u8 { sum_r += s }
+    }
+    let ml = sum_l * vol_l * 45i32
+    let mr = sum_r * vol_r * 45i32
+    let cl = if ml > 32767i32 { 32767i32 } else if ml < -32767i32 { -32767i32 } else { ml }
+    let cr = if mr > 32767i32 { 32767i32 } else if mr < -32767i32 { -32767i32 } else { mr }
+    if g.apu_pcm.len() < 32768u64 {
+        g.apu_pcm.push(cl.to_i16())
+        g.apu_pcm.push(cr.to_i16())
+    }
+}
+
+@overflow(wrap)
+pub fn Gb.apu_advance(mut g: Gb, dots: u32) {
+    // Work in small chunks so a long run_dots call still produces evenly
+    // spaced samples instead of one giant step followed by zero-length ones.
+    let left = dots
+    while left > 0u32 {
+        let chunk = if left > 8u32 { 8u32 } else { left }
+        left -= chunk
+        g.apu_since += chunk
+        g.apu_an_acc += chunk * 44100u32
+        while g.apu_an_acc >= 4194304u32 {
+            g.apu_an_acc -= 4194304u32
+            let ed = g.apu_since
+            g.apu_since = 0u32
+            g.apu_emit(ed)
+        }
+    }
+}
+
+/// Copies buffered stereo i16 samples out to the host. Returns the count of i16 values.
+@overflow(wrap)
+pub fn Gb.audio_drain(mut g: Gb, mut out: [i16]) -> u32 {
+    let n = g.apu_pcm.len()
+    if g.apu_read >= n {
+        g.apu_pcm = []
+        g.apu_read = 0u64
+        return 0u32
+    }
+    let avail = n - g.apu_read
+    let limit = if avail < out.len() { avail } else { out.len() }
+    let i = 0u64
+    while i < limit {
+        out[i] = g.apu_pcm[g.apu_read + i]
+        i += 1u64
+    }
+    g.apu_read += limit
+    if g.apu_read >= n {
+        g.apu_pcm = []
+        g.apu_read = 0u64
+    }
+    limit.to_u32()
+}

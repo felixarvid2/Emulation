@@ -1,0 +1,257 @@
+/// Wasm exports for the web build: the Blood UI surface plus the emulator bridge.
+/// The browser host (web/player.js) calls gb_step_render every animation frame and
+/// paints the RGBA framebuffer on a canvas placed over the Blood UI screen slot.
+namespace bloodboy.app
+
+struct State {
+    model: Model
+    surface: ui.web.Surface<Msg>
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    std.hot.box_new<State>(State {
+        model: Model {}
+        surface: ui.web.Surface.open<Msg>(width, height, reduced)
+    })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<State>(handle)
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32],
+) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw, on)
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, draw, on)
+}
+
+// ============================================================================
+// Emulator bridge
+// ============================================================================
+
+/// Load a ROM image into the emulator. `data` and `name` live in Wasm memory.
+@export("gb_load_rom")
+pub fn gb_load_rom(handle: u64, data: [u8], name: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if data.len() < 336u64 { return false }
+    let rom: Vec<u8> = []
+    for b in data { rom.push(b) }
+    s.model.gb = bloodboy.gb.Gb.from_rom(move rom)
+    s.model.has_rom = true
+    s.model.running = true
+    s.model.acc_dots = 0.0
+    s.model.last_ms = -1.0
+    s.model.drawn_frame = 0u64
+    s.model.rom_file_bytes = []
+    let count = 0u64
+    for b in name {
+        if count < 48u64 { s.model.rom_file_bytes.push(b) }
+        count += 1u64
+    }
+    true
+}
+
+/// Power-cycle the console with the cartridge still inserted.
+@export("gb_reset")
+pub fn gb_reset(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.model.has_rom { return false }
+    s.model.gb.reset()
+    s.model.running = true
+    s.model.acc_dots = 0.0
+    s.model.last_ms = -1.0
+    true
+}
+
+/// Marks the Blood UI scene dirty so the next step repaints the cartridge panel.
+@export("gb_invalidate")
+pub fn gb_invalidate(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    ui.Scene.invalidate(mut s.surface.win)
+    true
+}
+
+/// Returns true once after the UI's Load ROM button was pressed.
+@export("gb_take_load_request")
+pub fn gb_take_load_request(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let req = s.model.load_request > 0u32
+    if req { s.model.load_request = 0u32 }
+    req
+}
+
+/// Advance the emulator by wall-clock time, then write the screen as RGBA8 into `out`.
+/// Returns a bit mask: 1 = cartridge present, 2 = running, 4 = pixels written, 8 = a frame ran.
+@export("gb_step_render")
+pub fn gb_step_render(handle: u64, now_ms: f64, buttons: u8, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() < 92160u64 { return 0u32 }
+    if !s.model.has_rom { return 0u32 }
+    let flags = 5u32
+    s.model.gb.set_buttons(buttons)
+    let dt = 0.0
+    if s.model.last_ms >= 0.0 {
+        dt = now_ms - s.model.last_ms
+        if dt < 0.0 { dt = 0.0 }
+        if dt > 50.0 { dt = 50.0 }
+    }
+    s.model.last_ms = now_ms
+    if s.model.running {
+        flags |= 2u32
+        s.model.acc_dots += dt * 4194.304
+        let guard = 0u32
+        while s.model.acc_dots >= 70224.0 && guard < 3u32 {
+            let used = s.model.gb.run_frame()
+            s.model.acc_dots -= used.to_f64()
+            if s.model.acc_dots < 0.0 { s.model.acc_dots = 0.0 }
+            guard += 1u32
+        }
+        if guard > 0u32 { flags |= 8u32 }
+        s.model.drawn_frame = s.model.gb.frame_count
+    }
+    let pal = s.model.palette
+    let y = 0u32
+    while y < 144u32 {
+        let x = 0u32
+        while x < 160u32 {
+            let shade = s.model.gb.pixel(x, y)
+            let rgb = palette_rgb(pal, shade)
+            let o = ((y * 160u32 + x).to_u64()) * 4u64
+            out[o] = ((rgb >> 16u32) & 0xFFu32).to_u8()
+            out[o + 1u64] = ((rgb >> 8u32) & 0xFFu32).to_u8()
+            out[o + 2u64] = (rgb & 0xFFu32).to_u8()
+            out[o + 3u64] = 255u8
+            x += 1u32
+        }
+        y += 1u32
+    }
+    flags
+}
+
+/// Copy buffered stereo i16 audio samples to the host. Returns the i16 count.
+@export("gb_audio_read")
+pub fn gb_audio_read(handle: u64, mut out: [i16]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.audio_drain(mut out)
+}
+
+// ============================================================================
+// Surface readback, same ABI as tools/ui-preview/frame.blood in Blood 0.0.29
+// ============================================================================
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}

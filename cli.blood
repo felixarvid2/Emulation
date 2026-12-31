@@ -1,0 +1,81 @@
+/// Headless runner used for automated checks and for running test ROMs from a terminal.
+/// Usage: bloodboy-cli <rom.gb> [max_frames] [screenshot.ppm]
+namespace bloodboy.cli
+
+fn say(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+}
+
+fn serial_has(g: bloodboy.gb.Gb, needle: str) -> bool {
+    let s = std.text.from_utf8(g.serial_text.clone()) ?? ""
+    s.contains(needle)
+}
+
+fn write_ppm(g: bloodboy.gb.Gb, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<u8> = []
+    let header = "P6\n160 144\n255\n"
+    let hb = std.bytes.of_str(header)
+    for b in hb { out.push(b) }
+    let y = 0u32
+    while y < 144u32 {
+        let x = 0u32
+        while x < 160u32 {
+            let s = g.pixel(x, y)
+            let v: u8 = if s == 0u8 { 255u8 } else if s == 1u8 { 170u8 } else if s == 2u8 { 85u8 } else { 0u8 }
+            out.push(v)
+            out.push(v)
+            out.push(v)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    std.sys.Fs.write(path, out)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 1u64 {
+            let _ = say("usage: bloodboy-cli <rom.gb> [max_frames] [screenshot.ppm]\n") ?? ()
+            return 1u8
+        }
+        let path = args[0]
+        let bytes = std.sys.Fs.read(path) catch {
+            _ => {
+                let _ = say("error: could not read ROM\n") ?? ()
+                return 2u8
+            }
+        }
+        let max_frames: u64 = 5000u64
+        if args.len() >= 2u64 {
+            max_frames = std.num.parse_u64(args[1]) ?? 5000u64
+        }
+        let g = bloodboy.gb.Gb.from_rom(bytes)
+        let _ = say("title: ${g.title}\n") ?? ()
+        let frames = 0u64
+        let done = false
+        while frames < max_frames && !done {
+            let _ = g.run_frame()
+            frames += 1u64
+            if frames >= 3u64 && serial_has(g, "Passed") { done = true }
+            if frames >= 3u64 && serial_has(g, "Failed") { done = true }
+        }
+        let text = std.text.from_utf8(g.serial_text.clone()) ?? "<invalid serial bytes>"
+        if !text.is_empty() {
+            let _ = say("--- serial ---\n") ?? ()
+            let _ = say(text) ?? ()
+            let _ = say("\n--- end serial ---\n") ?? ()
+        }
+        let _ = say("frames: ${frames}  pc: ${g.reg_pc()}  lcd_ly: ${g.ly_value()}  mode: ${g.mode()}\n") ?? ()
+        if args.len() >= 3u64 {
+            write_ppm(g, args[2]) catch {
+                _ => {
+                    let _ = say("error: could not write screenshot\n") ?? ()
+                    return 3u8
+                }
+            }
+            let _ = say("screenshot: ${args[2]}\n") ?? ()
+        }
+        0u8
+    }
+}
