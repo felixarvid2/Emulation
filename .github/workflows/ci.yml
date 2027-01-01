@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Web syntax
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Check JavaScript syntax
+        run: |
+          for f in web/*.js; do
+            echo "node --check $f"
+            node --check "$f"
+          done
+      - name: Check shell script syntax
+        run: bash -n scripts/check.sh
+
+  blood:
+    name: Blood check and unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Blood 0.0.29
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
+        with:
+          version: '0.0.29'
+      - name: Fetch packages
+        run: blood pkg fetch
+      - name: Type check
+        run: blood check
+      - name: Unit tests
+        run: blood test --engine vm
