@@ -8,6 +8,8 @@ namespace bloodboy.app
     LoadRom
     SetPalette { idx: u8 }
     ToggleMute
+    CycleVolume
+    ToggleFast
     ExportSave
     ImportSave
     SaveState
@@ -15,7 +17,7 @@ namespace bloodboy.app
     NextSlot
     ExportState
     ImportState
-    ToggleModel
+    CycleModel
     ToggleLink
     ToggleFullscreen
     RemapKeys
@@ -33,9 +35,12 @@ pub struct Model {
     pub save_state_request: u32 = 0u32
     pub load_state_request: u32 = 0u32
     pub muted: bool = false
+    pub volume: u8 = 3u8
     pub fast: bool = false
+    pub fast_toggle: bool = false
     pub state_slot: u8 = 1u8
     pub link_on: bool = false
+    pub link_pair_request: u32 = 0u32
     pub export_state_request: u32 = 0u32
     pub import_state_request: u32 = 0u32
     pub fullscreen_request: u32 = 0u32
@@ -121,6 +126,12 @@ fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .ToggleMute => {
             s.muted = !s.muted
         }
+        .CycleVolume => {
+            if s.volume == 0u8 { s.volume = 3u8 } else { s.volume -= 1u8 }
+        }
+        .ToggleFast => {
+            s.fast_toggle = !s.fast_toggle
+        }
         .ExportSave => {
             s.export_request += 1u32
         }
@@ -142,9 +153,9 @@ fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .ImportState => {
             s.import_state_request += 1u32
         }
-        .ToggleModel => {
+        .CycleModel => {
             if s.has_rom {
-                s.gb.toggle_model()
+                s.gb.cycle_model()
                 s.running = true
                 s.acc_dots = 0.0
                 s.last_ms = -1.0
@@ -152,6 +163,7 @@ fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
         .ToggleLink => {
             s.link_on = !s.link_on
+            if s.link_on { s.link_pair_request += 1u32 }
         }
         .ToggleFullscreen => {
             s.fullscreen_request += 1u32
@@ -313,7 +325,23 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
     let b2 = palette_tile(mut v, 2u8, cur_pal, cgb_mode)
     let b3 = palette_tile(mut v, 3u8, cur_pal, cgb_mode)
     let pal_label = if cgb_mode { "CGB COLOR" } else { palette_name(cur_pal) }
-    let model_label = if cgb_mode { "CGB-001" } else { "DMG-01" }
+    let hw = s.gb.hw_model()
+    let model_label = match hw {
+        .Dmg => "DMG-01"
+        .Dmg0 => "DMG0-01"
+        .Mgb => "MGB-01"
+        .Sgb => "SGB-01"
+        .Sgb2 => "SGB2-01"
+        .Cgb => "CGB-001"
+    }
+    let model_short = match hw {
+        .Dmg => "DMG"
+        .Dmg0 => "DMG0"
+        .Mgb => "MGB"
+        .Sgb => "SGB"
+        .Sgb2 => "SGB2"
+        .Cgb => "CGB"
+    }
     let spec_label = if cgb_mode { "160 × 144  ·  4.19 / 8.39 MHz" } else { "160 × 144  ·  4.19 MHz" }
 
     let pill_style = if s.has_rom && s.running { st_pill } else { st_pill_paused }
@@ -412,7 +440,10 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
                     v.row("ctrl_head", ui.Box { w: .Fill, h: .Fixed(14.0), align: .Center, justify: .SpaceBetween }) { mut v =>
                         v.text_box("cap", "KEYBOARD", .Fill, .Fixed(12.0), st_over)
                         let mute_label = if s.muted { "SOUND OFF" } else { "SOUND ON" }
-                        v.button_box("mute", mute_label, ui.Sizing.Fixed { pt: 86.0 }, ui.Sizing.Fixed { pt: 16.0 }, st_mute, .ToggleMute)
+                        v.button_box("mute", mute_label, ui.Sizing.Fixed { pt: 78.0 }, ui.Sizing.Fixed { pt: 16.0 }, st_mute, .ToggleMute)
+                        let vol_pct = (s.volume & 3u8) * 25u8 + 25u8
+                        let vol_label = "VOL ${vol_pct}%"
+                        v.button_box("vol", vol_label, ui.Sizing.Fixed { pt: 78.0 }, ui.Sizing.Fixed { pt: 16.0 }, st_mute, .CycleVolume)
                     }
                     v.row("keys1", ui.Box { w: .Fill, h: .Fixed(22.0), align: .Center, gap: 12.0 }) { mut v =>
                         key_group(mut v, "ARROW KEYS", "D-PAD", st_keycap, st_key_text, st_small)
@@ -423,6 +454,8 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
                         key_group(mut v, "ENTER", "START", st_keycap, st_key_text, st_small)
                         key_group(mut v, "SHIFT", "SELECT", st_keycap, st_key_text, st_small)
                         key_group(mut v, "TAB", "FAST", st_keycap, st_key_text, st_small)
+                        let fast_label = if s.fast_toggle { "FAST ON" } else { "FAST OFF" }
+                        v.button_box("fast", fast_label, ui.Sizing.Fixed { pt: 64.0 }, ui.Sizing.Fixed { pt: 18.0 }, st_secondary, .ToggleFast)
                     }
                     v.row("state_row", ui.Box { w: .Fill, h: .Fixed(20.0), gap: 8.0 }) { mut v =>
                         v.button_box("save_state", "SAVE · F5", ui.Sizing.Fixed { pt: 101.0 }, ui.Sizing.Fixed { pt: 20.0 }, st_secondary, .SaveState)
@@ -437,8 +470,8 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
                     }
                     v.row("system_row", ui.Box { w: .Fill, h: .Fixed(18.0), gap: 3.0 }) { mut v =>
                         v.button_box("remap", "REMAP", ui.Sizing.Fixed { pt: 62.0 }, ui.Sizing.Fixed { pt: 18.0 }, st_secondary, .RemapKeys)
-                        let model_btn = if cgb_mode { "MODE CGB" } else { "MODE DMG" }
-                        v.button_box("model", model_btn, ui.Sizing.Fixed { pt: 86.0 }, ui.Sizing.Fixed { pt: 18.0 }, st_secondary, .ToggleModel)
+                        let model_btn = "MODEL ${model_short}"
+                        v.button_box("model", model_btn, ui.Sizing.Fixed { pt: 86.0 }, ui.Sizing.Fixed { pt: 18.0 }, st_secondary, .CycleModel)
                         let link_btn = if s.link_on { "LINK ON" } else { "LINK OFF" }
                         v.button_box("link", link_btn, ui.Sizing.Fixed { pt: 62.0 }, ui.Sizing.Fixed { pt: 18.0 }, st_secondary, .ToggleLink)
                         v.button_box("update", "UPDATE APP", ui.Sizing.Fixed { pt: 92.0 }, ui.Sizing.Fixed { pt: 18.0 }, st_secondary, .UpdateCache)

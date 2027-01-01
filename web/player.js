@@ -174,7 +174,16 @@ let heldMask = 0
 let padMask = 0
 let fastHeld = false
 let mutedState = false
+let volumeIdx = 3
+try {
+  const savedVol = parseInt(localStorage.getItem('bloodboy:volume') || '3', 10)
+  if (savedVol >= 0 && savedVol <= 3) volumeIdx = savedVol
+} catch {}
 let framesRun = 0
+
+function audioGain() {
+  return mutedState ? 0 : (volumeIdx + 1) * 0.2
+}
 let lastRunning = null
 let lastMuteLabel = null
 
@@ -308,6 +317,10 @@ window.addEventListener('keydown', e => {
   }
   if (e.code === 'Escape' && isRemapOpen()) {
     closeRemap()
+    return
+  }
+  if (e.code === 'Escape' && isLinkOpen()) {
+    closeLinkDialog()
     return
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return
@@ -468,7 +481,7 @@ function ensureAudio() {
     try { ctx = new AC({ latencyHint: 'interactive' }) } catch { ctx = new AC() }
   }
   const gain = ctx.createGain()
-  gain.gain.value = mutedState ? 0 : 0.7
+  gain.gain.value = audioGain()
   gain.connect(ctx.destination)
   const a = { ctx, gain, proc: null, worklet: null }
   audio = a
@@ -576,7 +589,7 @@ function audioLatency() {
 window.__bloodboyDebug = {
   audio() {
     const lat = audioLatency()
-    if (!audio) return { state: 'none', queued: ringCount, peak: audioPeak, mode: 'none', muted: mutedState, gain: 0.7, latencyMs: null }
+    if (!audio) return { state: 'none', queued: ringCount, peak: audioPeak, mode: 'none', muted: mutedState, gain: audioGain(), latencyMs: null }
     const worklet = !!audio.worklet
     const queued = worklet ? audioStats.queued : ringCount
     const peak = worklet ? Math.max(audioPeak, audioStats.peak) : audioPeak
@@ -1067,15 +1080,23 @@ document.addEventListener('visibilitychange', () => {
 function applyMute(m) {
   if (mutedState === m) return
   mutedState = m
-  if (audio) audio.gain.gain.value = m ? 0 : 0.7
+  if (audio) audio.gain.gain.value = audioGain()
   try { localStorage.setItem('bloodboy:muted', m ? '1' : '0') } catch {}
   refreshMobileUI()
+}
+
+function applyVolume(v) {
+  if (v < 0 || v > 3 || volumeIdx === v) return
+  volumeIdx = v
+  if (audio) audio.gain.gain.value = audioGain()
+  try { localStorage.setItem('bloodboy:volume', String(v)) } catch {}
 }
 
 function syncModelState() {
   if (!started) return
   try {
     if (typeof ex.gb_audio_muted === 'function') applyMute(!!ex.gb_audio_muted(handle))
+    if (typeof ex.gb_volume === 'function') applyVolume(ex.gb_volume(handle) >>> 0)
   } catch (err) {}
 }
 
@@ -1137,6 +1158,17 @@ if (mobileBar) {
       if (stateInput) { stateInput.value = ''; stateInput.click() }
     } else if (act === 'fullscreen') {
       toggleFullscreen()
+    } else if (act === 'link') {
+      openLinkDialog()
+    } else if (act === 'vol') {
+      if (typeof ex.gb_cycle_volume === 'function') ex.gb_cycle_volume(handle)
+      refreshUI(true)
+    } else if (act === 'fast') {
+      if (typeof ex.gb_toggle_fast === 'function') ex.gb_toggle_fast(handle)
+      refreshUI(true)
+    } else if (act === 'model') {
+      if (typeof ex.gb_cycle_model === 'function') ex.gb_cycle_model(handle)
+      refreshUI(true)
     }
   })
 }
@@ -1179,16 +1211,31 @@ function updateAppCache() {
 }
 
 // ---------------------------------------------------------------------------
-// Local link cable: BroadcastChannel between two BLOODBOY tabs on this origin.
+// Link cable: BroadcastChannel between two tabs plus WebRTC for other devices.
 // ---------------------------------------------------------------------------
 let linkOn = false
 let linkChannel = null
 let linkRequest = null
 let linkRequestId = 0
 let linkStats = { sent: 0, acks: 0, recv: 0 }
+let linkPeer = null
+let linkDc = null
+let linkCoreSet = null
+const linkEl = document.getElementById('link')
+const linkOutEl = document.getElementById('link-out')
+const linkInEl = document.getElementById('link-in')
+const linkStatusEl = document.getElementById('link-status')
+const LINK_ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }] }
 
-function onLinkMessage(event) {
-  const m = event.data
+function isLinkOpen() {
+  return !!linkEl && !linkEl.hidden
+}
+
+function setLinkStatus(msg) {
+  if (linkStatusEl) linkStatusEl.textContent = `${msg}  ·  sent ${linkStats.sent} / ack ${linkStats.acks} / recv ${linkStats.recv}`
+}
+
+function handleLinkData(m) {
   if (!m || !started || !ex) return
   try {
     if (m.type === 'req') {
@@ -1196,7 +1243,7 @@ function onLinkMessage(event) {
       const out = ex.gb_link_out(handle) >>> 0
       if (ex.gb_link_deliver(handle, m.out & 0xFF)) {
         linkStats.recv++
-        linkChannel.postMessage({ type: 'ack', id: m.id, out })
+        postLink({ type: 'ack', id: m.id, out })
       }
     } else if (m.type === 'ack') {
       if (!linkRequest || linkRequest.id !== m.id) return
@@ -1208,15 +1255,177 @@ function onLinkMessage(event) {
   }
 }
 
+function onLinkMessage(event) {
+  handleLinkData(event.data)
+}
+
+function postLink(m) {
+  if (linkDc && linkDc.readyState === 'open') {
+    try { linkDc.send(JSON.stringify(m)); return true } catch {}
+  }
+  if (linkChannel) {
+    try { linkChannel.postMessage(m); return true } catch {}
+  }
+  return false
+}
+
+function linkClosePeer() {
+  linkRequest = null
+  if (linkDc) {
+    linkDc.onopen = null
+    linkDc.onclose = null
+    linkDc.onerror = null
+    linkDc.onmessage = null
+    try { linkDc.close() } catch {}
+    linkDc = null
+  }
+  if (linkPeer) {
+    linkPeer.onconnectionstatechange = null
+    linkPeer.ondatachannel = null
+    try { linkPeer.close() } catch {}
+    linkPeer = null
+  }
+  if (linkOutEl) linkOutEl.value = ''
+}
+
+function encodeSignal(obj) {
+  try { return btoa(JSON.stringify(obj)) } catch { return '' }
+}
+
+function decodeSignal(text) {
+  try {
+    const obj = JSON.parse(atob(String(text).trim()))
+    if (!obj || typeof obj.sdp !== 'string') return null
+    if (obj.type !== 'offer' && obj.type !== 'answer') return null
+    return obj
+  } catch { return null }
+}
+
+function waitForIce(pc, timeoutMs = 5000) {
+  return new Promise(resolve => {
+    if (pc.iceGatheringState === 'complete') { resolve(); return }
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      resolve()
+    }
+    pc.addEventListener('icegatheringstatechange', () => {
+      if (pc.iceGatheringState === 'complete') finish()
+    })
+    setTimeout(finish, timeoutMs)
+  })
+}
+
+function setupLinkDc(dc) {
+  linkDc = dc
+  dc.onopen = () => setLinkStatus('Connected. Link traffic uses WebRTC.')
+  dc.onclose = () => setLinkStatus('Connection closed.')
+  dc.onerror = () => setLinkStatus('Connection error.')
+  dc.onmessage = e => {
+    try { handleLinkData(JSON.parse(e.data)) } catch {}
+  }
+}
+
+async function createLinkOffer() {
+  if (typeof RTCPeerConnection !== 'function') {
+    setError('WebRTC is not supported by this browser.')
+    return
+  }
+  linkClosePeer()
+  try {
+    const pc = new RTCPeerConnection(LINK_ICE)
+    linkPeer = pc
+    pc.onconnectionstatechange = () => setLinkStatus(`Connection: ${pc.connectionState}`)
+    setupLinkDc(pc.createDataChannel('bloodboy-link'))
+    const offer = await pc.createOffer()
+    await pc.setLocalDescription(offer)
+    await waitForIce(pc)
+    if (linkOutEl) linkOutEl.value = encodeSignal({ type: 'offer', sdp: pc.localDescription.sdp })
+    setLinkStatus('Offer ready. Send the code to the other player.')
+  } catch (err) {
+    setError(`Link offer failed: ${err?.message ?? err}`)
+  }
+}
+
+async function connectLinkCode() {
+  if (typeof RTCPeerConnection !== 'function') {
+    setError('WebRTC is not supported by this browser.')
+    return
+  }
+  const sig = decodeSignal(linkInEl ? linkInEl.value : '')
+  if (!sig) {
+    setLinkStatus('Paste a valid code first.')
+    return
+  }
+  try {
+    if (sig.type === 'answer') {
+      if (!linkPeer || !linkPeer.localDescription) {
+        setLinkStatus('Create an offer first, then paste the answer code.')
+        return
+      }
+      await linkPeer.setRemoteDescription({ type: 'answer', sdp: sig.sdp })
+      setLinkStatus('Connecting...')
+      return
+    }
+    linkClosePeer()
+    const pc = new RTCPeerConnection(LINK_ICE)
+    linkPeer = pc
+    pc.onconnectionstatechange = () => setLinkStatus(`Connection: ${pc.connectionState}`)
+    pc.ondatachannel = e => setupLinkDc(e.channel)
+    await pc.setRemoteDescription({ type: 'offer', sdp: sig.sdp })
+    const answer = await pc.createAnswer()
+    await pc.setLocalDescription(answer)
+    await waitForIce(pc)
+    if (linkOutEl) linkOutEl.value = encodeSignal({ type: 'answer', sdp: pc.localDescription.sdp })
+    setLinkStatus('Answer ready. Send this code back to the player who made the offer.')
+  } catch (err) {
+    setError(`Link connect failed: ${err?.message ?? err}`)
+  }
+}
+
+function resetLinkPairing() {
+  linkClosePeer()
+  if (linkInEl) linkInEl.value = ''
+  setLinkStatus('Pairing reset. Create an offer or paste a remote code.')
+}
+
+function applyCoreLink(on) {
+  if (linkCoreSet === on) return
+  linkCoreSet = on
+  try { if (started && typeof ex.gb_set_link === 'function') ex.gb_set_link(handle, on) } catch {}
+}
+
+function openLinkDialog() {
+  if (!linkEl) return
+  linkEl.hidden = false
+  held.clear()
+  pendingMask = 0
+  padMask = 0
+  syncButtons()
+  applyCoreLink(true)
+  refreshUI(true)
+  const connected = linkDc && linkDc.readyState === 'open'
+  setLinkStatus(connected ? 'Connected. Link traffic uses WebRTC.' : 'Link on. Two tabs on this device connect automatically.')
+}
+
+function closeLinkDialog() {
+  if (linkEl) linkEl.hidden = true
+  held.clear()
+  pendingMask = 0
+  padMask = 0
+  syncButtons()
+}
+
 function setLinkMode(on) {
   if (linkOn === on) {
-    try { if (started && typeof ex.gb_set_link === 'function') ex.gb_set_link(handle, on) } catch {}
+    applyCoreLink(on)
     return
   }
   linkOn = on
   linkRequest = null
   linkStats = { sent: 0, acks: 0, recv: 0 }
-  try { if (started && typeof ex.gb_set_link === 'function') ex.gb_set_link(handle, on) } catch {}
+  applyCoreLink(on)
   if (on) {
     if (typeof BroadcastChannel === 'function') {
       linkChannel = new BroadcastChannel('bloodboy-link-v1')
@@ -1224,9 +1433,15 @@ function setLinkMode(on) {
     } else {
       setError('Link cable needs BroadcastChannel support in this browser.')
     }
-  } else if (linkChannel) {
-    try { linkChannel.close() } catch {}
-    linkChannel = null
+    setLinkStatus('Link on. Two tabs on this device connect automatically.')
+  } else {
+    if (linkChannel) {
+      try { linkChannel.close() } catch {}
+      linkChannel = null
+    }
+    linkClosePeer()
+    setLinkStatus('Link off.')
+    if (linkEl) linkEl.hidden = true
   }
 }
 
@@ -1235,7 +1450,7 @@ function syncLink() {
   let want = false
   try { if (typeof ex.gb_link_on === 'function') want = !!ex.gb_link_on(handle) } catch {}
   setLinkMode(want)
-  if (!linkOn || !linkChannel) return
+  if (!linkOn) return
   try {
     const pending = typeof ex.gb_link_pending === 'function' ? (ex.gb_link_pending(handle) >>> 0) : 0
     if (pending === 2) {
@@ -1244,12 +1459,21 @@ function syncLink() {
         linkRequest = { id: linkRequestId, out: ex.gb_link_out(handle) & 0xFF }
       }
       linkStats.sent++
-      linkChannel.postMessage({ type: 'req', id: linkRequest.id, out: linkRequest.out })
+      postLink({ type: 'req', id: linkRequest.id, out: linkRequest.out })
     } else {
       linkRequest = null
     }
   } catch (err) {}
 }
+
+const linkCloseBtn = document.getElementById('link-close')
+if (linkCloseBtn) linkCloseBtn.addEventListener('click', closeLinkDialog)
+const linkOfferBtn = document.getElementById('link-offer')
+if (linkOfferBtn) linkOfferBtn.addEventListener('click', () => { createLinkOffer() })
+const linkConnectBtn = document.getElementById('link-connect')
+if (linkConnectBtn) linkConnectBtn.addEventListener('click', () => { connectLinkCode() })
+const linkResetBtn = document.getElementById('link-reset')
+if (linkResetBtn) linkResetBtn.addEventListener('click', resetLinkPairing)
 
 function readAndLoad(file) {
   if (!file) return
@@ -1371,6 +1595,7 @@ function frame(now) {
     }
     if (typeof ex.gb_take_fullscreen_request === 'function' && ex.gb_take_fullscreen_request(handle)) toggleFullscreen()
     if (typeof ex.gb_take_remap_request === 'function' && ex.gb_take_remap_request(handle)) openRemap()
+    if (typeof ex.gb_take_link_pair_request === 'function' && ex.gb_take_link_pair_request(handle)) openLinkDialog()
     if (typeof ex.gb_take_update_request === 'function' && ex.gb_take_update_request(handle)) updateAppCache()
     if (typeof ex.gb_state_slot === 'function') {
       const uiSlot = ex.gb_state_slot(handle) >>> 0
@@ -1422,6 +1647,7 @@ function attach(h) {
   started = true
   try { mutedState = localStorage.getItem('bloodboy:muted') === '1' } catch { mutedState = false }
   if (typeof ex.gb_set_muted === 'function') ex.gb_set_muted(handle, mutedState)
+  if (typeof ex.gb_set_volume === 'function') ex.gb_set_volume(handle, volumeIdx)
   ensureGameCanvas()
   ensureImageData()
   applyLayout()

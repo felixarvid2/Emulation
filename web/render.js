@@ -887,8 +887,16 @@ function buildStrokeBuckets(data, count, clipCount, part) {
 }
 
 export async function renderer(back, fail, overlay = null) {
-  // BLOODBOY: use the Canvas 2D path so previews work without a WebGPU adapter.
-  if (false && typeof navigator !== 'undefined' && navigator.gpu) {
+  // BLOODBOY: use WebGPU when the browser has an adapter and the user has not
+  // forced Canvas 2D with ?canvas2d=1 or localStorage bloodboy:webgpu = 0.
+  // The host also sets bloodboy:canvas2d in sessionStorage after a lost device.
+  let allowGpu = true
+  try {
+    if (new URLSearchParams(location.search).get('canvas2d') === '1') allowGpu = false
+    if (localStorage.getItem('bloodboy:webgpu') === '0') allowGpu = false
+    if (sessionStorage.getItem('bloodboy:canvas2d') === '1') allowGpu = false
+  } catch {}
+  if (allowGpu && typeof navigator !== 'undefined' && navigator.gpu) {
     let device = null
     let destroyed = false
     try {

@@ -97,7 +97,54 @@
     background: rgba(5, 3, 4, 0.78);
     z-index: 70;
   }
-  #remap[hidden] { display: none; }
+  #remap[hidden], #link[hidden] { display: none; }
+  #link {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgba(5, 3, 4, 0.78);
+    z-index: 70;
+  }
+  #link .card {
+    width: min(560px, calc(100vw - 24px));
+    max-height: calc(100svh - 24px);
+    overflow: auto;
+    padding: 16px;
+    border-radius: 16px;
+    border: 1px solid #5a343c;
+    background: #140c0f;
+    color: #f6eae5;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.75);
+    font: 13px/1.35 system-ui, sans-serif;
+  }
+  #link .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  #link .head strong { color: #ff8a8e; letter-spacing: 1px; font-size: 12px; }
+  #link button {
+    min-height: 34px;
+    border-radius: 8px;
+    border: 1px solid #3d272d;
+    background: #20161a;
+    color: #f6eae5;
+    font: 700 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    cursor: pointer;
+  }
+  #link button:hover { border-color: #e5383b; }
+  #link .row { display: flex; gap: 8px; margin: 8px 0; }
+  #link textarea {
+    width: 100%;
+    min-height: 68px;
+    margin: 4px 0 8px;
+    padding: 8px;
+    border-radius: 8px;
+    border: 1px solid #3d272d;
+    background: #0e0709;
+    color: #f6eae5;
+    font: 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+    resize: vertical;
+    user-select: text;
+  }
+  #link .hint { color: #a98f8a; font-size: 11px; margin: 6px 0 0; }
   #remap .card {
     width: min(560px, calc(100vw - 24px));
     max-height: calc(100svh - 24px);
@@ -268,6 +315,10 @@
       <button type="button" data-mact="export_state">EXPORT STATE</button>
       <button type="button" data-mact="import_state">IMPORT STATE</button>
       <button type="button" data-mact="fullscreen">FULLSCREEN</button>
+      <button type="button" data-mact="model">MODEL</button>
+      <button type="button" data-mact="link">LINK</button>
+      <button type="button" data-mact="vol">VOLUME</button>
+      <button type="button" data-mact="fast">FAST</button>
     </div>
   </div>
   <div id="touch" aria-hidden="true">
@@ -294,6 +345,19 @@
       <div id="remap-rows"></div>
       <div class="foot"><button type="button" id="remap-reset">RESET DEFAULTS</button></div>
       <p class="hint">Click a keyboard or gamepad cell, then press the new key or button. Esc cancels.</p>
+    </div>
+  </div>
+  <div id="link" hidden>
+    <div class="card">
+      <div class="head"><strong>LINK CABLE</strong><button type="button" id="link-close">CLOSE</button></div>
+      <p class="hint">Two tabs on this device connect automatically. To link with another device, one player creates an offer code and sends it to the other player. The other player pastes it, presses CONNECT and sends the answer code back. Then the first player pastes the answer code and presses CONNECT.</p>
+      <div class="row"><button type="button" id="link-offer">CREATE OFFER</button><button type="button" id="link-reset">RESET</button></div>
+      <label class="hint" for="link-out">YOUR CODE (send this to the other player)</label>
+      <textarea id="link-out" rows="4" readonly></textarea>
+      <label class="hint" for="link-in">REMOTE CODE (paste the other player's code here)</label>
+      <textarea id="link-in" rows="4"></textarea>
+      <div class="row"><button type="button" id="link-connect">CONNECT</button></div>
+      <p class="hint" id="link-status">Link off</p>
     </div>
   </div>
   <p id="error" role="alert" hidden></p>

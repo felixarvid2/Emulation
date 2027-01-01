@@ -6,6 +6,9 @@ namespace bloodboy.app
 struct State {
     model: Model
     surface: ui.web.Surface<Msg>
+    redraw: bool = true
+    last_pal: u8 = 255u8
+    last_mode: u8 = 255u8
 }
 
 @export("open_surface")
@@ -55,6 +58,7 @@ pub fn gb_load_rom(handle: u64, data: [u8], name: [u8]) -> bool {
     s.model.gb = bloodboy.gb.Gb.from_rom(move rom)
     s.model.has_rom = true
     s.model.running = true
+    s.redraw = true
     s.model.acc_dots = 0.0
     s.model.last_ms = -1.0
     s.model.drawn_frame = 0u64
@@ -75,6 +79,7 @@ pub fn gb_reset(handle: u64) -> bool {
     if !s.model.has_rom { return false }
     s.model.gb.reset()
     s.model.running = true
+    s.redraw = true
     s.model.acc_dots = 0.0
     s.model.last_ms = -1.0
     true
@@ -124,13 +129,58 @@ pub fn gb_set_muted(handle: u64, muted: bool) -> bool {
     true
 }
 
-/// Fast-forward flag: when true the core runs at 4x speed.
+/// Fast-forward flag while the Tab key is held.
 @export("gb_set_fast")
 pub fn gb_set_fast(handle: u64, fast: bool) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
     s.model.fast = fast
     true
+}
+
+/// Toggle the persistent fast-forward setting from the UI.
+@export("gb_toggle_fast")
+pub fn gb_toggle_fast(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.fast_toggle = !s.model.fast_toggle
+    ui.Scene.invalidate(mut s.surface.win)
+    s.model.fast_toggle
+}
+
+/// True when the persistent fast-forward setting is on.
+@export("gb_fast_toggle_on")
+pub fn gb_fast_toggle_on(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.fast_toggle
+}
+
+/// Output volume index: 0 = 25%, 1 = 50%, 2 = 75%, 3 = 100%.
+@export("gb_volume")
+pub fn gb_volume(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 3u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    (s.model.volume & 3u8).to_u32()
+}
+
+@export("gb_set_volume")
+pub fn gb_set_volume(handle: u64, volume: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.volume = (volume & 3u32).to_u8()
+    ui.Scene.invalidate(mut s.surface.win)
+    true
+}
+
+/// Cycle the volume down: 100%, 75%, 50%, 25%, then back to 100%.
+@export("gb_cycle_volume")
+pub fn gb_cycle_volume(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 3u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.volume == 0u8 { s.model.volume = 3u8 } else { s.model.volume -= 1u8 }
+    ui.Scene.invalidate(mut s.surface.win)
+    s.model.volume.to_u32()
 }
 
 /// Returns true once after EXPORT .SAV was pressed in the UI.
@@ -153,6 +203,26 @@ pub fn gb_take_import_request(handle: u64) -> bool {
     req
 }
 
+/// Returns true once after SAVE · F5 was pressed in the UI.
+@export("gb_take_save_state_request")
+pub fn gb_take_save_state_request(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let req = s.model.save_state_request > 0u32
+    if req { s.model.save_state_request = 0u32 }
+    req
+}
+
+/// Returns true once after LOAD · F9 was pressed in the UI.
+@export("gb_take_load_state_request")
+pub fn gb_take_load_state_request(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let req = s.model.load_state_request > 0u32
+    if req { s.model.load_state_request = 0u32 }
+    req
+}
+
 /// Marks the Blood UI scene dirty so the next step repaints the cartridge panel.
 @export("gb_invalidate")
 pub fn gb_invalidate(handle: u64) -> bool {
@@ -171,6 +241,38 @@ pub fn gb_can_toggle_model(handle: u64) -> bool {
     s.model.gb.can_toggle_model()
 }
 
+/// Current hardware model id: 0 DMG, 1 DMG0, 2 MGB, 3 SGB, 4 SGB2, 5 CGB.
+@export("gb_model_id")
+pub fn gb_model_id(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.model_id().to_u32()
+}
+
+/// Advance to the next hardware model (resets the core). Returns the new id.
+@export("gb_cycle_model")
+pub fn gb_cycle_model(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.model.has_rom { return s.model.gb.model_id().to_u32() }
+    s.model.gb.cycle_model()
+    s.model.running = true
+    s.redraw = true
+    s.model.acc_dots = 0.0
+    s.model.last_ms = -1.0
+    s.model.drawn_frame = s.model.gb.frame_count
+    ui.Scene.invalidate(mut s.surface.win)
+    s.model.gb.model_id().to_u32()
+}
+
+/// True when the loaded cartridge header supports CGB mode.
+@export("gb_cart_cgb")
+pub fn gb_cart_cgb(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.cart_cgb
+}
+
 /// Toggle CGB-compatible cartridges between DMG and CGB mode (resets the core).
 @export("gb_toggle_model")
 pub fn gb_toggle_model(handle: u64) -> bool {
@@ -179,6 +281,7 @@ pub fn gb_toggle_model(handle: u64) -> bool {
     if !s.model.has_rom { return false }
     s.model.gb.toggle_model()
     s.model.running = true
+    s.redraw = true
     s.model.acc_dots = 0.0
     s.model.last_ms = -1.0
     s.model.drawn_frame = s.model.gb.frame_count
@@ -190,8 +293,19 @@ pub fn gb_toggle_model(handle: u64) -> bool {
 pub fn gb_set_link(handle: u64, on: bool) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    s.model.link_on = on
     s.model.gb.set_link(on)
     true
+}
+
+/// Returns true once after LINK was switched on, to open the pairing dialog.
+@export("gb_take_link_pair_request")
+pub fn gb_take_link_pair_request(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let req = s.model.link_pair_request > 0u32
+    if req { s.model.link_pair_request = 0u32 }
+    req
 }
 
 /// Serial link cable switch shown in the UI.
@@ -308,7 +422,7 @@ pub fn gb_step_render(handle: u64, now_ms: f64, buttons: u8, mut out: [u8]) -> u
     defer { std.hot.box_put<State>(handle, move s) }
     if out.len() < 92160u64 { return 0u32 }
     if !s.model.has_rom { return 0u32 }
-    let flags = 5u32
+    let flags = 1u32
     s.model.gb.set_buttons(buttons)
     let dt = 0.0
     if s.model.last_ms >= 0.0 {
@@ -317,10 +431,12 @@ pub fn gb_step_render(handle: u64, now_ms: f64, buttons: u8, mut out: [u8]) -> u
         if dt > 50.0 { dt = 50.0 }
     }
     s.model.last_ms = now_ms
+    let ran = false
     if s.model.running {
         flags |= 2u32
-        let speed = if s.model.fast { 4.0 } else { 1.0 }
-        let limit = if s.model.fast { 12u32 } else { 3u32 }
+        let fast = s.model.fast || s.model.fast_toggle
+        let speed = if fast { 4.0 } else { 1.0 }
+        let limit = if fast { 12u32 } else { 3u32 }
         s.model.acc_dots += dt * 4194.304 * speed
         let guard = 0u32
         while s.model.acc_dots >= 70224.0 && guard < limit {
@@ -329,27 +445,40 @@ pub fn gb_step_render(handle: u64, now_ms: f64, buttons: u8, mut out: [u8]) -> u
             if s.model.acc_dots < 0.0 { s.model.acc_dots = 0.0 }
             guard += 1u32
         }
-        if guard > 0u32 { flags |= 8u32 }
+        if guard > 0u32 { flags |= 8u32; ran = true }
         s.model.drawn_frame = s.model.gb.frame_count
     }
     let pal = s.model.palette
-    let y = 0u32
-    while y < 144u32 {
-        let x = 0u32
-        while x < 160u32 {
-            let rgb = if s.model.gb.is_cgb() {
-                s.model.gb.rgb_pixel(x, y)
-            } else {
-                palette_rgb(pal, s.model.gb.pixel(x, y))
+    let mode: u8 = if s.model.gb.is_cgb() { 1u8 } else if s.model.gb.sgb_palette_active() { 2u8 } else { 0u8 }
+    // Only rebuild the RGBA image when a frame ran, the console changed or the
+    // palette/mode changed. While paused the host reuses the last image.
+    let need = s.redraw || ran || s.last_pal != pal || s.last_mode != mode
+    if need {
+        let lut: [u32; 4] = [palette_rgb(pal, 0u8), palette_rgb(pal, 1u8), palette_rgb(pal, 2u8), palette_rgb(pal, 3u8)]
+        let y = 0u32
+        while y < 144u32 {
+            let x = 0u32
+            while x < 160u32 {
+                let rgb = if mode == 1u8 {
+                    s.model.gb.rgb_pixel(x, y)
+                } else if mode == 2u8 {
+                    s.model.gb.sgb_pixel(x, y)
+                } else {
+                    lut[(s.model.gb.pixel(x, y) & 3u8).to_u64()]
+                }
+                let o = ((y * 160u32 + x).to_u64()) * 4u64
+                out[o] = ((rgb >> 16u32) & 0xFFu32).to_u8()
+                out[o + 1u64] = ((rgb >> 8u32) & 0xFFu32).to_u8()
+                out[o + 2u64] = (rgb & 0xFFu32).to_u8()
+                out[o + 3u64] = 255u8
+                x += 1u32
             }
-            let o = ((y * 160u32 + x).to_u64()) * 4u64
-            out[o] = ((rgb >> 16u32) & 0xFFu32).to_u8()
-            out[o + 1u64] = ((rgb >> 8u32) & 0xFFu32).to_u8()
-            out[o + 2u64] = (rgb & 0xFFu32).to_u8()
-            out[o + 3u64] = 255u8
-            x += 1u32
+            y += 1u32
         }
-        y += 1u32
+        flags |= 4u32
+        s.redraw = false
+        s.last_pal = pal
+        s.last_mode = mode
     }
     flags
 }
@@ -477,6 +606,7 @@ pub fn gb_state_load(handle: u64, data: [u8]) -> bool {
     defer { std.hot.box_put<State>(handle, move s) }
     if !s.model.has_rom { return false }
     if !s.model.gb.restore_state(data) { return false }
+    s.redraw = true
     s.model.acc_dots = 0.0
     s.model.last_ms = -1.0
     s.model.drawn_frame = s.model.gb.frame_count
