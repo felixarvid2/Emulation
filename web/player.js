@@ -12,6 +12,11 @@ const stageEl = document.getElementById('stage')
 const gameEl = document.getElementById('game')
 const gctx = gameEl.getContext('2d', { alpha: false })
 const fileInput = document.getElementById('rom-file')
+const savInput = document.getElementById('sav-file')
+const mobileScreen = document.getElementById('mobile-screen')
+const mobileCtx = mobileScreen ? mobileScreen.getContext('2d', { alpha: false }) : null
+const mobileRomEl = document.getElementById('mobile-rom')
+const mobileBar = document.getElementById('mobile-bar')
 
 // Game Boy button bits on the joypad byte.
 const KEYMAP = {
@@ -30,6 +35,17 @@ const held = new Set()
 let buttons = 0
 let heldMask = 0
 let padMask = 0
+let fastHeld = false
+let mutedState = false
+let framesRun = 0
+let lastRunning = null
+let lastMuteLabel = null
+
+function setFast(on) {
+  if (fastHeld === on) return
+  fastHeld = on
+  if (started && typeof ex.gb_set_fast === 'function') ex.gb_set_fast(handle, on)
+}
 // Quick taps can start and end between two animation frames. Latch every press
 // into pending so the next emulated frame always samples it at least once.
 let pendingMask = 0
@@ -123,7 +139,7 @@ updateTouchClass()
 window.addEventListener('touchstart', () => {
   if (!document.body.classList.contains('touch-on')) {
     document.body.classList.add('touch-on')
-    fitStage()
+    applyLayout()
   }
 }, { passive: true, once: true })
 
@@ -135,6 +151,22 @@ function isTypingTarget(target) {
 
 window.addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey) return
+  if (e.code === 'F5') {
+    e.preventDefault()
+    saveState()
+    return
+  }
+  if (e.code === 'F9') {
+    e.preventDefault()
+    loadState()
+    return
+  }
+  if (e.code === 'Tab') {
+    if (isTypingTarget(e.target)) return
+    e.preventDefault()
+    setFast(true)
+    return
+  }
   const bit = KEYMAP[e.code]
   if (!bit) return
   if (isTypingTarget(e.target)) return
@@ -147,6 +179,7 @@ window.addEventListener('keydown', e => {
 }, { passive: false })
 
 window.addEventListener('keyup', e => {
+  if (e.code === 'Tab') { setFast(false); return }
   if (!KEYMAP[e.code]) return
   held.delete(e.code)
   syncButtons()
@@ -155,11 +188,13 @@ window.addEventListener('keyup', e => {
 window.addEventListener('blur', () => {
   held.clear()
   pendingMask = 0
+  setFast(false)
   syncButtons()
 })
 
-// Fit the 960x640 stage to the viewport with a uniform scale. The UI is laid
-// out at 960x640 and only presented scaled, so the overlay stays aligned.
+// Fit the 960x640 stage to the viewport with a uniform scale. On narrow
+// portrait screens use the mobile layout instead: a large game canvas with
+// buttons underneath and the touch pad at the bottom.
 function fitStage() {
   const margin = window.innerWidth < 720 ? 8 : 22
   const touchOn = document.body.classList.contains('touch-on')
@@ -170,8 +205,25 @@ function fitStage() {
   fitEl.style.width = `${Math.floor(960 * scale)}px`
   fitEl.style.height = `${Math.floor(640 * scale)}px`
 }
-window.addEventListener('resize', fitStage)
-fitStage()
+
+function isMobileLayout() {
+  return window.innerHeight > window.innerWidth && window.innerWidth < 900
+}
+
+function applyLayout() {
+  const mobile = isMobileLayout()
+  document.body.classList.toggle('mobile-mode', mobile)
+  if (mobile) {
+    stageEl.style.transform = ''
+    fitEl.style.width = ''
+    fitEl.style.height = ''
+    return
+  }
+  fitStage()
+}
+window.addEventListener('resize', applyLayout)
+window.addEventListener('orientationchange', applyLayout)
+applyLayout()
 
 let host = null
 let ex = null
@@ -231,7 +283,7 @@ function ensureAudio() {
   if (!AC) return null
   const ctx = new AC()
   const gain = ctx.createGain()
-  gain.gain.value = 0.7
+  gain.gain.value = mutedState ? 0 : 0.7
   gain.connect(ctx.destination)
   const a = { ctx, gain, proc: null, worklet: null }
   audio = a
@@ -309,11 +361,11 @@ function drainAudio() {
 
 window.__bloodboyDebug = {
   audio() {
-    if (!audio) return { state: 'none', queued: ringCount, peak: audioPeak, mode: 'none' }
+    if (!audio) return { state: 'none', queued: ringCount, peak: audioPeak, mode: 'none', muted: mutedState, gain: 0.7 }
     const worklet = !!audio.worklet
     const queued = worklet ? audioStats.queued : ringCount
     const peak = worklet ? Math.max(audioPeak, audioStats.peak) : audioPeak
-    return { state: audio.ctx.state, queued, peak, mode: worklet ? 'worklet' : 'script' }
+    return { state: audio.ctx.state, queued, peak, mode: worklet ? 'worklet' : 'script', muted: mutedState, gain: audio.gain.gain.value }
   },
   save() {
     let stored = false
@@ -322,6 +374,28 @@ window.__bloodboyDebug = {
   },
   input() {
     return { buttons, padMask, touchMask: touchMask(), touchOn: document.body.classList.contains('touch-on') }
+  },
+  perf() {
+    let emulated = 0
+    try { if (started && typeof ex.gb_frame_count === 'function') emulated = Number(ex.gb_frame_count(handle)) } catch {}
+    return { frames: framesRun, emulated, fast: fastHeld, muted: mutedState }
+  },
+  state() {
+    let running = true
+    try { if (started && typeof ex.gb_is_running === 'function') running = !!ex.gb_is_running(handle) } catch {}
+    return { running, muted: mutedState, fast: fastHeld, rom: currentRomName, saveSize: started ? saveSize() : 0 }
+  },
+  rtc() {
+    const b = readRtcBytes()
+    return b ? Array.from(b) : null
+  },
+  stateSlot() {
+    let saved = false, bytes = 0
+    try {
+      const raw = currentRomName ? localStorage.getItem(STATE_PREFIX + currentRomName) : null
+      if (raw) { saved = true; bytes = atob(raw).length }
+    } catch {}
+    return { rom: currentRomName, saved, bytes }
   },
 }
 
@@ -417,7 +491,8 @@ function writeRtcBytes(bytes) {
   const ptr = ex.blood_alloc(5, 1) >>> 0
   if (!ptr) return false
   try {
-    new Uint8Array(ex.memory.buffer, ptr, 5).set(bytes.subarray(0, 5))
+    const view = new Uint8Array(ex.memory.buffer, ptr, 5)
+    for (let i = 0; i < 5; i++) view[i] = bytes[i] & 0xFF
     return !!ex.gb_rtc_write(handle, ptr, 5)
   } finally {
     ex.blood_free(ptr, 5)
@@ -444,10 +519,159 @@ function addRtcSeconds(v, seconds) {
   return [s, m, h, day & 0xFF, (dh & 0x40) | carry | ((day >> 8) & 1)]
 }
 
+function exportSave() {
+  const bytes = readSaveBytes()
+  if (!bytes) {
+    setError('This cartridge has no battery save.')
+    return
+  }
+  setError('')
+  const base = currentRomName.replace(/\.[^.]+$/, '') || 'save'
+  const blob = new Blob([bytes], { type: 'application/octet-stream' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${base}.sav`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 2000)
+  const st = document.getElementById('status')
+  if (st) st.textContent = `Exported ${base}.sav`
+}
+
+function importSaveFile(file) {
+  if (!file) return
+  const reader = new FileReader()
+  reader.onload = () => {
+    try {
+      const bytes = new Uint8Array(reader.result)
+      const n = saveSize()
+      if (!n) {
+        setError('This cartridge has no battery save.')
+        return
+      }
+      if (!writeSaveBytes(bytes)) {
+        setError('Could not import the save file.')
+        return
+      }
+      setError('')
+      lastSavedB64 = null
+      flushSave()
+      if (typeof ex.gb_reset === 'function') ex.gb_reset(handle)
+      refreshUI(true)
+      const st = document.getElementById('status')
+      if (st) st.textContent = `Imported ${file.name}`
+    } catch (err) {
+      setError(`Could not import ${file.name}: ${err?.message ?? err}`)
+    }
+  }
+  reader.onerror = () => setError(`Could not read ${file.name}`)
+  reader.readAsArrayBuffer(file)
+}
+
+// First time an RTC cartridge starts without saved clock data, seed the clock
+// from the device's local time. Games that set the clock themselves overwrite it.
+function seedRtcFromDevice() {
+  if (!rtcSupported()) return false
+  const now = new Date()
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const epoch = new Date(2000, 0, 1).getTime()
+  let day = Math.floor((midnight - epoch) / 86400000)
+  day = ((day % 512) + 512) % 512
+  const seeded = [now.getSeconds(), now.getMinutes(), now.getHours(), day & 0xFF, (day >> 8) & 1]
+  return writeRtcBytes(seeded)
+}
+
+// ---------------------------------------------------------------------------
+// Save states: one quick slot per ROM in localStorage, F5 saves and F9 loads.
+// The core exposes the full serialized state through gb_state_save / gb_state_load.
+// ---------------------------------------------------------------------------
+const STATE_PREFIX = 'bloodboy:state:'
+const STATE_MAX = 262144
+
+function saveState() {
+  if (!started || !currentRomName) return false
+  if (typeof ex.gb_state_save !== 'function') {
+    setError('Save states are not available in this build.')
+    return false
+  }
+  const ptr = ex.blood_alloc(STATE_MAX, 16) >>> 0
+  if (!ptr) {
+    setError('Out of Wasm memory while saving state.')
+    return false
+  }
+  try {
+    const n = ex.gb_state_save(handle, ptr, STATE_MAX) >>> 0
+    if (!n) {
+      setError('Could not save state.')
+      return false
+    }
+    const bytes = new Uint8Array(ex.memory.buffer, ptr, n).slice()
+    localStorage.setItem(STATE_PREFIX + currentRomName, bytesToBase64(bytes))
+    setError('')
+    const st = document.getElementById('status')
+    if (st) st.textContent = `Saved state (${n} bytes)`
+    return true
+  } catch (err) {
+    setError(`Could not save state: ${err?.message ?? err}`)
+    return false
+  } finally {
+    ex.blood_free(ptr, STATE_MAX)
+  }
+}
+
+function loadState() {
+  if (!started || !currentRomName) return false
+  if (typeof ex.gb_state_load !== 'function') {
+    setError('Save states are not available in this build.')
+    return false
+  }
+  let raw = null
+  try { raw = localStorage.getItem(STATE_PREFIX + currentRomName) } catch {}
+  if (!raw) {
+    setError('No save state for this ROM yet.')
+    return false
+  }
+  let bytes
+  try { bytes = base64ToBytes(raw) } catch {
+    setError('The save state is corrupted.')
+    return false
+  }
+  if (!bytes.length || bytes.length > STATE_MAX) {
+    setError('The save state has an invalid size.')
+    return false
+  }
+  const ptr = ex.blood_alloc(bytes.length, 16) >>> 0
+  if (!ptr) {
+    setError('Out of Wasm memory while loading state.')
+    return false
+  }
+  try {
+    new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes)
+    if (!ex.gb_state_load(handle, ptr, bytes.length)) {
+      setError('Could not load save state.')
+      return false
+    }
+    setError('')
+    lastRunning = null
+    refreshMobileUI()
+    refreshUI(true)
+    const st = document.getElementById('status')
+    if (st) st.textContent = 'Loaded state'
+    return true
+  } finally {
+    ex.blood_free(ptr, bytes.length)
+  }
+}
+
 function restoreBattery(name) {
   try {
     const raw = localStorage.getItem(SAVE_PREFIX + name)
-    if (!raw) return
+    if (!raw) {
+      if (seedRtcFromDevice()) flushSave()
+      return
+    }
     if (raw.charAt(0) === '{') {
       const data = JSON.parse(raw)
       if (data.ram) writeSaveBytes(base64ToBytes(data.ram))
@@ -490,6 +714,78 @@ window.addEventListener('beforeunload', flushSave)
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') flushSave()
 })
+
+function applyMute(m) {
+  if (mutedState === m) return
+  mutedState = m
+  if (audio) audio.gain.gain.value = m ? 0 : 0.7
+  try { localStorage.setItem('bloodboy:muted', m ? '1' : '0') } catch {}
+  refreshMobileUI()
+}
+
+function syncModelState() {
+  if (!started) return
+  try {
+    if (typeof ex.gb_audio_muted === 'function') applyMute(!!ex.gb_audio_muted(handle))
+  } catch (err) {}
+}
+
+function refreshMobileUI() {
+  if (!started || !mobileBar) return
+  let running = true
+  try { if (typeof ex.gb_is_running === 'function') running = !!ex.gb_is_running(handle) } catch {}
+  if (running !== lastRunning) {
+    lastRunning = running
+    const b = mobileBar.querySelector('[data-mact="pause"]')
+    if (b) b.textContent = running ? 'PAUSE' : 'RESUME'
+  }
+  if (mutedState !== lastMuteLabel) {
+    lastMuteLabel = mutedState
+    const b = mobileBar.querySelector('[data-mact="mute"]')
+    if (b) b.textContent = mutedState ? 'SOUND OFF' : 'SOUND ON'
+  }
+  if (currentRomName && mobileRomEl && mobileRomEl.textContent !== currentRomName.toUpperCase()) {
+    mobileRomEl.textContent = currentRomName.toUpperCase()
+  }
+}
+
+if (mobileBar) {
+  mobileBar.addEventListener('click', e => {
+    const btn = e.target instanceof Element ? e.target.closest('button[data-mact]') : null
+    if (!btn || !started) return
+    const act = btn.dataset.mact
+    ensureAudio()
+    if (act === 'load') {
+      fileInput.value = ''
+      fileInput.click()
+    } else if (act === 'pause') {
+      if (typeof ex.gb_toggle_pause === 'function') ex.gb_toggle_pause(handle)
+      refreshUI(true)
+    } else if (act === 'reset') {
+      if (typeof ex.gb_reset === 'function') ex.gb_reset(handle)
+      refreshUI(true)
+    } else if (act === 'mute') {
+      const m = !mutedState
+      if (typeof ex.gb_set_muted === 'function') ex.gb_set_muted(handle, m)
+      applyMute(m)
+    } else if (act === 'export') {
+      exportSave()
+    } else if (act === 'import') {
+      savInput.value = ''
+      savInput.click()
+    } else if (act === 'save_state') {
+      saveState()
+    } else if (act === 'load_state') {
+      loadState()
+    }
+  })
+}
+if (savInput) {
+  savInput.addEventListener('change', () => {
+    const file = savInput.files && savInput.files[0]
+    if (file) importSaveFile(file)
+  })
+}
 
 function readAndLoad(file) {
   if (!file) return
@@ -534,6 +830,8 @@ function loadRomBytes(bytes, name) {
     lastSavedB64 = null
     restoreBattery(currentRomName)
     try { lastSavedB64 = localStorage.getItem(SAVE_PREFIX + currentRomName) } catch { lastSavedB64 = null }
+    lastRunning = null
+    refreshMobileUI()
     document.title = `BLOODBOY · ${name}`
     refreshUI(true)
   } finally {
@@ -589,17 +887,27 @@ function frame(now) {
   let flags = 0
   try {
     pollGamepads()
-    // Poll the Load ROM button first so it also works before a cartridge exists.
+    // Poll the Load ROM and save buttons first so they work before a cart exists.
     if (ex.gb_take_load_request(handle)) {
       fileInput.value = ''
       fileInput.click()
     }
+    if (typeof ex.gb_take_export_request === 'function' && ex.gb_take_export_request(handle)) exportSave()
+    if (typeof ex.gb_take_import_request === 'function' && ex.gb_take_import_request(handle)) {
+      savInput.value = ''
+      savInput.click()
+    }
+    if (typeof ex.gb_take_save_state_request === 'function' && ex.gb_take_save_state_request(handle)) saveState()
+    if (typeof ex.gb_take_load_state_request === 'function' && ex.gb_take_load_state_request(handle)) loadState()
     flags = ex.gb_step_render(handle, now, buttons, fbPtr, FB_BYTES) >>> 0
+    syncModelState()
     drainAudio()
     if (flags & 8) {
+      framesRun++
       pendingMask = 0
       syncButtons()
     }
+    refreshMobileUI()
   } catch (err) {
     console.error('BLOODBOY frame failed:', err)
     return
@@ -608,6 +916,9 @@ function frame(now) {
     ensureImageData()
     ensureGameCanvas()
     gctx.putImageData(img, 0, 0)
+    if (mobileCtx && document.body.classList.contains('mobile-mode')) {
+      mobileCtx.drawImage(gameEl, 0, 0)
+    }
   }
   if (now - lastSaveAt > 3000) {
     lastSaveAt = now
@@ -627,8 +938,11 @@ function attach(h) {
     return
   }
   started = true
+  try { mutedState = localStorage.getItem('bloodboy:muted') === '1' } catch { mutedState = false }
+  if (typeof ex.gb_set_muted === 'function') ex.gb_set_muted(handle, mutedState)
   ensureGameCanvas()
   ensureImageData()
+  applyLayout()
   requestAnimationFrame(frame)
   loadDefaultRom()
 }

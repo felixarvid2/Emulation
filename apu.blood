@@ -1,6 +1,12 @@
-/// DMG audio processing unit: two square channels, wave channel, noise channel,
-/// frame sequencer and a 44.1 kHz stereo sample buffer drained by the web host.
+/// DMG/CGB audio processing unit: two square channels, wave channel, noise
+/// channel, DIV-driven frame sequencer and a 44.1 kHz stereo sample buffer.
 namespace bloodboy.gb
+
+@overflow(wrap)
+fn Gb.apu_frame_bit(g: Gb) -> bool {
+    let bit: u32 = if g.cgb && g.double_speed { 13u32 } else { 12u32 }
+    ((g.sys_counter >> bit.to_u64()) & 1u64) != 0u64
+}
 
 @overflow(wrap)
 pub fn Gb.apu_reset(mut g: Gb) {
@@ -8,10 +14,15 @@ pub fn Gb.apu_reset(mut g: Gb) {
     g.apu_read = 0u64
     g.apu_an_acc = 0u32
     g.apu_since = 0u32
-    g.apu_fs_dots = 0u32
-    g.apu_fs_step = 0u8
+    g.apu_div_bit = false
+    g.apu_phase_odd = false
+    g.apu_skip_fs = 0u8
+    g.apu_saved_len1 = 0u8
+    g.apu_saved_len2 = 0u8
+    g.apu_saved_len3 = 0u16
+    g.apu_saved_len4 = 0u8
     let i = 0u64
-    while i < 22u64 { g.apu_regs[i] = 0u8; i += 1u64 }
+    while i < 48u64 { g.apu_regs[i] = 0u8; i += 1u64 }
     g.apu_clear_channels()
 }
 
@@ -33,6 +44,7 @@ fn Gb.apu_clear_channels(mut g: Gb) {
     g.a1_sw_timer = 0u8
     g.a1_sw_en = false
     g.a1_sw_shadow = 0u16
+    g.a1_sw_neg_used = false
     g.a2_on = false
     g.a2_dac = false
     g.a2_len = 0u8
@@ -51,6 +63,9 @@ fn Gb.apu_clear_channels(mut g: Gb) {
     g.a3_freq = 0u16
     g.a3_pos = 0u8
     g.a3_timer = 0u32
+    g.a3_sample = 0u8
+    g.a3_just_read = false
+    g.a3_shift = 4u8
     g.a4_on = false
     g.a4_dac = false
     g.a4_len = 0u8
@@ -68,71 +83,186 @@ fn Gb.apu_clear_channels(mut g: Gb) {
 
 @overflow(wrap)
 fn Gb.apu_power_off(mut g: Gb) {
+    // DMG keeps the length counters across a power cycle; other state is cleared.
+    g.apu_saved_len1 = g.a1_len
+    g.apu_saved_len2 = g.a2_len
+    g.apu_saved_len3 = g.a3_len
+    g.apu_saved_len4 = g.a4_len
     let i = 0u64
     while i < 22u64 { g.apu_regs[i] = 0u8; i += 1u64 }
     g.apu_clear_channels()
     g.apu_an_acc = 0u32
     g.apu_since = 0u32
-    g.apu_fs_dots = 0u32
+    g.apu_phase_odd = false
     g.apu_fs_step = 0u8
+    g.apu_skip_fs = 0u8
+    g.apu_div_bit = g.apu_frame_bit()
 }
 
+@overflow(wrap)
 fn Gb.apu_power_on(mut g: Gb) {
     g.apu_clear_channels()
+    if !g.cgb {
+        g.a1_len = g.apu_saved_len1
+        g.a2_len = g.apu_saved_len2
+        g.a3_len = g.apu_saved_len3
+        g.a4_len = g.apu_saved_len4
+    }
     g.apu_an_acc = 0u32
     g.apu_since = 0u32
-    g.apu_fs_dots = 0u32
     g.apu_fs_step = 0u8
+    g.apu_phase_odd = false
+    g.apu_skip_fs = 0u8
+    // Powering the APU on while DIV's APU bit is high delays the next frame step.
+    g.apu_div_bit = g.apu_frame_bit()
+    if g.apu_div_bit {
+        g.apu_skip_fs = 1u8
+        g.apu_phase_odd = true
+    }
+}
+
+fn Gb.apu_off_length(mut g: Gb, a: u32, val: u8) {
+    // On DMG the length registers accept writes while the APU is powered off.
+    if a == 0xFF11u32 {
+        let len = 64u8 - (val & 0x3Fu8)
+        g.a1_len = len
+        g.apu_saved_len1 = len
+    } else if a == 0xFF16u32 {
+        let len = 64u8 - (val & 0x3Fu8)
+        g.a2_len = len
+        g.apu_saved_len2 = len
+    } else if a == 0xFF1Bu32 {
+        let len = 256u16 - val.to_u16()
+        g.a3_len = len
+        g.apu_saved_len3 = len
+    } else if a == 0xFF20u32 {
+        let len = 64u8 - (val & 0x3Fu8)
+        g.a4_len = len
+        g.apu_saved_len4 = len
+    }
+}
+
+fn Gb.apu_read_wave(g: Gb, a: u32) -> u8 {
+    let idx = 0x20u64 + (a - 0xFF30u32).to_u64()
+    if g.a3_on && g.a3_dac {
+        if g.a3_just_read { return g.a3_sample }
+        return 0xFFu8
+    }
+    g.apu_regs[idx]
+}
+
+fn Gb.apu_write_wave(mut g: Gb, a: u32, val: u8) {
+    let idx = 0x20u64 + (a - 0xFF30u32).to_u64()
+    if g.a3_on && g.a3_dac {
+        // DMG ignores wave RAM writes during playback, except in the sample fetch window.
+        if !g.a3_just_read { return }
+        let cur = (g.a3_pos >> 1u8) & 15u8
+        g.apu_regs[0x20u64 + cur.to_u64()] = val
+        return
+    }
+    g.apu_regs[idx] = val
 }
 
 @overflow(wrap)
 fn Gb.apu_write(mut g: Gb, a: u32, val: u8) {
     let idx = (a - 0xFF10u32).to_u64()
-    if a >= 0xFF30u32 {
-        g.apu_regs[idx] = val
-        return
-    }
-    if a == 0xFF10u32 { g.apu_regs[idx] = val & 0x7Fu8; return }
-    if a == 0xFF1Au32 {
-        g.apu_regs[idx] = val & 0x7Fu8
-        g.a3_dac = (val & 0x80u8) != 0u8
-        if !g.a3_dac { g.a3_on = false }
+    if a == 0xFF15u32 || a == 0xFF1Fu32 { return }
+    if a == 0xFF10u32 {
+        let old_neg = (g.apu_regs[0u64] & 0x08u8) != 0u8
+        let new_neg = (val & 0x08u8) != 0u8
+        if old_neg && !new_neg && g.a1_sw_neg_used { g.a1_on = false }
+        g.apu_regs[0u64] = val & 0x7Fu8
         return
     }
     g.apu_regs[idx] = val
+    if a == 0xFF11u32 {
+        g.a1_duty = (val >> 6u8) & 3u8
+        g.a1_len = 64u8 - (val & 0x3Fu8)
+        return
+    }
     if a == 0xFF12u32 {
         g.a1_dac = (val & 0xF8u8) != 0u8
         if !g.a1_dac { g.a1_on = false }
+        return
+    }
+    if a == 0xFF13u32 {
+        g.a1_freq = (g.a1_freq & 0x700u16) | val.to_u16()
+        return
+    }
+    if a == 0xFF14u32 {
+        g.a1_freq = (g.a1_freq & 0xFFu16) | ((val & 7u8).to_u16() << 8u16)
+        let trigger = (val & 0x80u8) != 0u8
+        if trigger { g.a1_trigger() }
+        g.a1_nr14_length(trigger, val)
+        return
+    }
+    if a == 0xFF16u32 {
+        g.a2_duty = (val >> 6u8) & 3u8
+        g.a2_len = 64u8 - (val & 0x3Fu8)
+        return
     }
     if a == 0xFF17u32 {
         g.a2_dac = (val & 0xF8u8) != 0u8
         if !g.a2_dac { g.a2_on = false }
+        return
+    }
+    if a == 0xFF18u32 {
+        g.a2_freq = (g.a2_freq & 0x700u16) | val.to_u16()
+        return
+    }
+    if a == 0xFF19u32 {
+        g.a2_freq = (g.a2_freq & 0xFFu16) | ((val & 7u8).to_u16() << 8u16)
+        let trigger = (val & 0x80u8) != 0u8
+        if trigger { g.a2_trigger() }
+        g.a2_nr24_length(trigger, val)
+        return
+    }
+    if a == 0xFF1Au32 {
+        g.a3_dac = (val & 0x80u8) != 0u8
+        if !g.a3_dac { g.a3_on = false }
+        return
+    }
+    if a == 0xFF1Bu32 {
+        g.a3_len = 256u16 - val.to_u16()
+        return
+    }
+    if a == 0xFF1Cu32 {
+        let code = (val >> 5u8) & 3u8
+        g.a3_shift = if code == 0u8 { 4u8 } else if code == 1u8 { 0u8 } else if code == 2u8 { 1u8 } else { 2u8 }
+        return
+    }
+    if a == 0xFF1Du32 {
+        g.a3_freq = (g.a3_freq & 0x700u16) | val.to_u16()
+        return
+    }
+    if a == 0xFF1Eu32 {
+        g.a3_freq = (g.a3_freq & 0xFFu16) | ((val & 7u8).to_u16() << 8u16)
+        let trigger = (val & 0x80u8) != 0u8
+        if trigger { g.a3_trigger() }
+        g.a3_nr34_length(trigger, val)
+        return
+    }
+    if a == 0xFF20u32 {
+        g.a4_len = 64u8 - (val & 0x3Fu8)
+        return
     }
     if a == 0xFF21u32 {
         g.a4_dac = (val & 0xF8u8) != 0u8
         if !g.a4_dac { g.a4_on = false }
+        return
     }
-    if a == 0xFF11u32 { g.a1_duty = (val >> 6u8) & 3u8 }
-    if a == 0xFF16u32 { g.a2_duty = (val >> 6u8) & 3u8 }
-    if a == 0xFF13u32 || a == 0xFF14u32 {
-        let r13 = g.apu_regs[3u64]
-        let r14 = g.apu_regs[4u64]
-        g.a1_freq = r13.to_u16() | ((r14 & 7u8).to_u16() << 8u16)
+    if a == 0xFF22u32 {
+        g.a4_shift = (val >> 4u8) & 0x0Fu8
+        g.a4_width = (val & 0x08u8) != 0u8
+        g.a4_div = val & 7u8
+        return
     }
-    if a == 0xFF18u32 || a == 0xFF19u32 {
-        let r23 = g.apu_regs[8u64]
-        let r24 = g.apu_regs[9u64]
-        g.a2_freq = r23.to_u16() | ((r24 & 7u8).to_u16() << 8u16)
+    if a == 0xFF23u32 {
+        let trigger = (val & 0x80u8) != 0u8
+        if trigger { g.a4_trigger() }
+        g.a4_nr44_length(trigger, val)
+        return
     }
-    if a == 0xFF1Du32 || a == 0xFF1Eu32 {
-        let r33 = g.apu_regs[0x0Du64]
-        let r34 = g.apu_regs[0x0Eu64]
-        g.a3_freq = r33.to_u16() | ((r34 & 7u8).to_u16() << 8u16)
-    }
-    if a == 0xFF14u32 && (val & 0x80u8) != 0u8 { g.a1_trigger() }
-    if a == 0xFF19u32 && (val & 0x80u8) != 0u8 { g.a2_trigger() }
-    if a == 0xFF1Eu32 && (val & 0x80u8) != 0u8 { g.a3_trigger() }
-    if a == 0xFF23u32 && (val & 0x80u8) != 0u8 { g.a4_trigger() }
 }
 
 @overflow(wrap)
@@ -140,29 +270,36 @@ fn Gb.a1_trigger(mut g: Gb) {
     let r10 = g.apu_regs[0u64]
     let r11 = g.apu_regs[1u64]
     let r12 = g.apu_regs[2u64]
-    let r13 = g.apu_regs[3u64]
-    let r14 = g.apu_regs[4u64]
     g.a1_duty = (r11 >> 6u8) & 3u8
-    g.a1_len = 64u8 - (r11 & 0x3Fu8)
-    g.a1_len_en = (r14 & 0x40u8) != 0u8
-    g.a1_freq = r13.to_u16() | ((r14 & 7u8).to_u16() << 8u16)
     g.a1_vol = (r12 >> 4u8) & 0x0Fu8
     g.a1_env_dir = (r12 & 0x08u8) != 0u8
     g.a1_env_period = r12 & 7u8
     g.a1_env_timer = g.a1_env_period
     g.a1_dac = (r12 & 0xF8u8) != 0u8
     g.a1_phase = 0u32
+    g.a1_sw_neg_used = false
+    if g.a1_len == 0u8 {
+        g.a1_len = 64u8
+        g.a1_len_en = false
+    }
     g.a1_on = g.a1_dac
-    g.a1_sw_period = (r10 >> 4u8) & 7u8
-    g.a1_sw_dir = (r10 & 0x08u8) != 0u8
-    g.a1_sw_shift = r10 & 7u8
+    let period = (r10 >> 4u8) & 7u8
+    let shift = r10 & 7u8
+    let neg = (r10 & 0x08u8) != 0u8
+    g.a1_sw_period = period
+    g.a1_sw_dir = neg
+    g.a1_sw_shift = shift
     g.a1_sw_shadow = g.a1_freq
-    g.a1_sw_timer = if g.a1_sw_period == 0u8 { 8u8 } else { g.a1_sw_period }
-    g.a1_sw_en = (g.a1_sw_period != 0u8) || (g.a1_sw_shift != 0u8)
-    if g.a1_sw_shift != 0u8 {
-        let delta = g.a1_sw_shadow >> g.a1_sw_shift.to_u16()
-        let nf = if g.a1_sw_dir { g.a1_sw_shadow - delta } else { g.a1_sw_shadow + delta }
-        if nf > 2047u16 { g.a1_on = false }
+    g.a1_sw_timer = if period == 0u8 { 8u8 } else { period }
+    g.a1_sw_en = (period != 0u8) || (shift != 0u8)
+    if shift != 0u8 {
+        // APU bug: if shift is nonzero, an overflow check is done on trigger.
+        if neg {
+            g.a1_sw_neg_used = true
+        } else {
+            let delta = g.a1_sw_shadow >> shift.to_u16()
+            if g.a1_sw_shadow + delta > 2047u16 { g.a1_on = false }
+        }
     }
 }
 
@@ -170,33 +307,55 @@ fn Gb.a1_trigger(mut g: Gb) {
 fn Gb.a2_trigger(mut g: Gb) {
     let r21 = g.apu_regs[0x06u64]
     let r22 = g.apu_regs[0x07u64]
-    let r23 = g.apu_regs[0x08u64]
-    let r24 = g.apu_regs[0x09u64]
     g.a2_duty = (r21 >> 6u8) & 3u8
-    g.a2_len = 64u8 - (r21 & 0x3Fu8)
-    g.a2_len_en = (r24 & 0x40u8) != 0u8
-    g.a2_freq = r23.to_u16() | ((r24 & 7u8).to_u16() << 8u16)
     g.a2_vol = (r22 >> 4u8) & 0x0Fu8
     g.a2_env_dir = (r22 & 0x08u8) != 0u8
     g.a2_env_period = r22 & 7u8
     g.a2_env_timer = g.a2_env_period
     g.a2_dac = (r22 & 0xF8u8) != 0u8
     g.a2_phase = 0u32
+    if g.a2_len == 0u8 {
+        g.a2_len = 64u8
+        g.a2_len_en = false
+    }
     g.a2_on = g.a2_dac
 }
 
 @overflow(wrap)
 fn Gb.a3_trigger(mut g: Gb) {
     let r30 = g.apu_regs[0x0Au64]
-    let r31 = g.apu_regs[0x0Bu64]
     let r34 = g.apu_regs[0x0Eu64]
+    // DMG bug: retriggering one 2 MHz tick before a wave fetch corrupts wave RAM.
+    if !g.cgb && g.a3_on && g.a3_dac && g.a3_timer == 1u32 {
+        let offset = ((g.a3_pos + 1u8) >> 1u8) & 15u8
+        if offset < 4u8 {
+            g.apu_regs[0x20u64] = g.apu_regs[0x20u64 + offset.to_u64()]
+        } else {
+            let base = offset & 0xFCu8
+            let a = g.apu_regs[0x20u64]
+            let b = g.apu_regs[0x20u64 + base.to_u64()]
+            let c = g.apu_regs[0x20u64 + offset.to_u64()]
+            g.apu_regs[0x20u64 + base.to_u64()] = (a & b) | (a & c) | (b & c)
+            let k = 0u8
+            while k < 4u8 {
+                g.apu_regs[0x20u64 + k.to_u64()] = g.apu_regs[0x20u64 + (base + k).to_u64()]
+                k += 1u8
+            }
+        }
+    }
     g.a3_dac = (r30 & 0x80u8) != 0u8
-    g.a3_len = 256u16 - r31.to_u16()
-    g.a3_len_en = (r34 & 0x40u8) != 0u8
-    g.a3_freq = g.apu_regs[0x0Du64].to_u16() | ((r34 & 7u8).to_u16() << 8u16)
+    if g.a3_len == 0u16 {
+        g.a3_len = 256u16
+        g.a3_len_en = false
+    }
     g.a3_pos = 0u8
-    g.a3_timer = 0u32
+    g.a3_sample = g.apu_regs[0x20u64]
+    g.a3_just_read = false
     g.a3_on = g.a3_dac
+    let freq = g.a3_freq.to_u32()
+    // Wave timer runs at 2 MHz ticks (2 dots per tick).
+    g.a3_timer = 2051u32 - freq
+    let _ = r34
 }
 
 @overflow(wrap)
@@ -204,46 +363,122 @@ fn Gb.a4_trigger(mut g: Gb) {
     let r41 = g.apu_regs[0x10u64]
     let r42 = g.apu_regs[0x11u64]
     let r43 = g.apu_regs[0x12u64]
-    let r44 = g.apu_regs[0x13u64]
-    g.a4_len = 64u8 - (r41 & 0x3Fu8)
-    g.a4_len_en = (r44 & 0x40u8) != 0u8
+    g.a4_shift = (r43 >> 4u8) & 0x0Fu8
+    g.a4_width = (r43 & 0x08u8) != 0u8
+    g.a4_div = r43 & 7u8
     g.a4_vol = (r42 >> 4u8) & 0x0Fu8
     g.a4_env_dir = (r42 & 0x08u8) != 0u8
     g.a4_env_period = r42 & 7u8
     g.a4_env_timer = g.a4_env_period
     g.a4_dac = (r42 & 0xF8u8) != 0u8
-    g.a4_shift = (r43 >> 4u8) & 0x0Fu8
-    g.a4_width = (r43 & 0x08u8) != 0u8
-    g.a4_div = r43 & 7u8
     g.a4_timer = 0u32
     g.a4_lfsr = 0x7FFFu16
+    if g.a4_len == 0u8 {
+        g.a4_len = 64u8
+        g.a4_len_en = false
+    }
     g.a4_on = g.a4_dac
+    let _ = r41
+}
+
+// DMG extra length clocking when enabling length in the active half period.
+fn Gb.a1_nr14_length(mut g: Gb, trigger: bool, val: u8) {
+    let en = (val & 0x40u8) != 0u8
+    if en && !g.a1_len_en && g.apu_phase_odd && g.a1_len > 0u8 {
+        g.a1_len -= 1u8
+        if g.a1_len == 0u8 {
+            if trigger { g.a1_len = 63u8 } else { g.a1_on = false }
+        }
+    }
+    g.a1_len_en = en
+}
+
+fn Gb.a2_nr24_length(mut g: Gb, trigger: bool, val: u8) {
+    let en = (val & 0x40u8) != 0u8
+    if en && !g.a2_len_en && g.apu_phase_odd && g.a2_len > 0u8 {
+        g.a2_len -= 1u8
+        if g.a2_len == 0u8 {
+            if trigger { g.a2_len = 63u8 } else { g.a2_on = false }
+        }
+    }
+    g.a2_len_en = en
+}
+
+fn Gb.a3_nr34_length(mut g: Gb, trigger: bool, val: u8) {
+    let en = (val & 0x40u8) != 0u8
+    if en && !g.a3_len_en && g.apu_phase_odd && g.a3_len > 0u16 {
+        g.a3_len -= 1u16
+        if g.a3_len == 0u16 {
+            if trigger { g.a3_len = 255u16 } else { g.a3_on = false }
+        }
+    }
+    g.a3_len_en = en
+}
+
+fn Gb.a4_nr44_length(mut g: Gb, trigger: bool, val: u8) {
+    let en = (val & 0x40u8) != 0u8
+    if en && !g.a4_len_en && g.apu_phase_odd && g.a4_len > 0u8 {
+        g.a4_len -= 1u8
+        if g.a4_len == 0u8 {
+            if trigger { g.a4_len = 63u8 } else { g.a4_on = false }
+        }
+    }
+    g.a4_len_en = en
 }
 
 @overflow(wrap)
 fn Gb.a1_sweep_clock(mut g: Gb) {
+    let r10 = g.apu_regs[0u64]
+    let period = (r10 >> 4u8) & 7u8
+    let shift = r10 & 7u8
+    let neg = (r10 & 0x08u8) != 0u8
+    g.a1_sw_period = period
+    g.a1_sw_dir = neg
+    g.a1_sw_shift = shift
     if g.a1_sw_timer > 0u8 { g.a1_sw_timer -= 1u8 }
     if g.a1_sw_timer == 0u8 {
-        g.a1_sw_timer = if g.a1_sw_period == 0u8 { 8u8 } else { g.a1_sw_period }
-        if g.a1_sw_en && g.a1_sw_shift != 0u8 && g.a1_on {
-            let delta = g.a1_sw_shadow >> g.a1_sw_shift.to_u16()
-            let nf = if g.a1_sw_dir { g.a1_sw_shadow - delta } else { g.a1_sw_shadow + delta }
-            if nf > 2047u16 {
-                g.a1_on = false
-            } else {
-                g.a1_sw_shadow = nf
-                g.a1_freq = nf
-                g.apu_regs[3u64] = nf.to_u8()
-                g.apu_regs[4u64] = (g.apu_regs[4u64] & 0xF8u8) | ((nf >> 8u16).to_u8() & 7u8)
-                let d2 = nf >> g.a1_sw_shift.to_u16()
-                let nf2 = if g.a1_sw_dir { nf - d2 } else { nf + d2 }
-                if nf2 > 2047u16 { g.a1_on = false }
-            }
-        }
+        g.a1_sw_timer = if period == 0u8 { 8u8 } else { period }
+        if period != 0u8 && g.a1_sw_en { g.a1_sweep_update() }
     }
 }
 
 @overflow(wrap)
+fn Gb.a1_sweep_update(mut g: Gb) {
+    if !g.a1_on { return }
+    let r10 = g.apu_regs[0u64]
+    let shift = r10 & 7u8
+    let neg = (r10 & 0x08u8) != 0u8
+    let shadow = g.a1_sw_shadow
+    let delta = shadow >> shift.to_u16()
+    if neg {
+        g.a1_sw_neg_used = true
+        let nf = if shadow >= delta { shadow - delta } else { 2048u16 - (delta - shadow) }
+        let v = nf & 0x7FFu16
+        g.a1_sw_shadow = v
+        g.a1_freq = v
+        g.apu_regs[3u64] = (v & 0xFFu16).to_u8()
+        g.apu_regs[4u64] = (g.apu_regs[4u64] & 0xF8u8) | (((v >> 8u16) & 7u16).to_u8())
+    } else {
+        if shift == 0u8 {
+            // Add mode with shift 0 only performs an overflow check; it does not update the frequency.
+            if shadow + shadow > 2047u16 { g.a1_on = false }
+            return
+        }
+        let nf = shadow + delta
+        if nf > 2047u16 {
+            g.a1_on = false
+            return
+        }
+        let v = nf & 0x7FFu16
+        g.a1_sw_shadow = v
+        g.a1_freq = v
+        g.apu_regs[3u64] = (v & 0xFFu16).to_u8()
+        g.apu_regs[4u64] = (g.apu_regs[4u64] & 0xF8u8) | (((v >> 8u16) & 7u16).to_u8())
+        let nf2 = v + (v >> shift.to_u16())
+        if nf2 > 2047u16 { g.a1_on = false }
+    }
+}
+
 fn Gb.a1_env_clock(mut g: Gb) {
     if g.a1_env_period == 0u8 { return }
     if g.a1_env_timer > 0u8 { g.a1_env_timer -= 1u8 }
@@ -257,7 +492,6 @@ fn Gb.a1_env_clock(mut g: Gb) {
     }
 }
 
-@overflow(wrap)
 fn Gb.a2_env_clock(mut g: Gb) {
     if g.a2_env_period == 0u8 { return }
     if g.a2_env_timer > 0u8 { g.a2_env_timer -= 1u8 }
@@ -271,7 +505,6 @@ fn Gb.a2_env_clock(mut g: Gb) {
     }
 }
 
-@overflow(wrap)
 fn Gb.a4_env_clock(mut g: Gb) {
     if g.a4_env_period == 0u8 { return }
     if g.a4_env_timer > 0u8 { g.a4_env_timer -= 1u8 }
@@ -287,7 +520,11 @@ fn Gb.a4_env_clock(mut g: Gb) {
 
 @overflow(wrap)
 fn Gb.apu_fs_clock(mut g: Gb) {
-    g.apu_fs_step = (g.apu_fs_step + 1u8) & 7u8
+    if g.apu_skip_fs > 0u8 {
+        g.apu_skip_fs -= 1u8
+        g.apu_phase_odd = !g.apu_phase_odd
+        return
+    }
     let s = g.apu_fs_step
     if (s & 1u8) == 0u8 {
         if g.a1_len_en && g.a1_len > 0u8 {
@@ -313,6 +550,8 @@ fn Gb.apu_fs_clock(mut g: Gb) {
         g.a2_env_clock()
         g.a4_env_clock()
     }
+    g.apu_fs_step = (s + 1u8) & 7u8
+    g.apu_phase_odd = !g.apu_phase_odd
 }
 
 fn duty_high(duty: u8, step: u32) -> bool {
@@ -350,16 +589,6 @@ fn Gb.apu_noise_period(g: Gb) -> u32 {
 
 @overflow(wrap)
 fn Gb.apu_emit(mut g: Gb, ed: u32) {
-    // Wave channel sample sequencer
-    if g.a3_on {
-        let period = (2048u32 - g.a3_freq.to_u32()) * 2u32
-        g.a3_timer += ed
-        while g.a3_timer >= period {
-            g.a3_timer -= period
-            g.a3_pos = (g.a3_pos + 1u8) & 31u8
-        }
-    }
-    // Noise channel clock
     if g.a4_on {
         let period = g.apu_noise_period()
         g.a4_timer += ed
@@ -368,13 +597,6 @@ fn Gb.apu_emit(mut g: Gb, ed: u32) {
             g.apu_clock_lfsr()
         }
     }
-    // Frame sequencer (512 Hz = every 8192 dots)
-    g.apu_fs_dots += ed
-    while g.apu_fs_dots >= 8192u32 {
-        g.apu_fs_dots -= 8192u32
-        g.apu_fs_clock()
-    }
-    // Square channel phases
     if g.a1_on && ed > 0u32 {
         let period = 2048u32 - g.a1_freq.to_u32()
         let adv = (ed.to_u64() * 134217728u64 / period.to_u64()).to_u32()
@@ -406,15 +628,12 @@ fn Gb.apu_emit(mut g: Gb, ed: u32) {
         if (nr51 & 0x02u8) != 0u8 { sum_r += s }
     }
     if g.a3_on && g.a3_dac {
-        let code = (g.apu_regs[0x0Cu64] >> 5u8) & 3u8
-        let idx = 0x20u64 + (g.a3_pos >> 1u8).to_u64()
-        let raw = g.apu_regs[idx]
-        let nibble = if (g.a3_pos & 1u8) == 0u8 { raw >> 4u8 } else { raw & 0x0Fu8 }
-        let s = if code == 0u8 {
+        let nibble = if (g.a3_pos & 1u8) == 0u8 { g.a3_sample >> 4u8 } else { g.a3_sample & 0x0Fu8 }
+        let s = if g.a3_shift == 4u8 {
             0i32
         } else {
-            let sh = (code - 1u8).to_u32()
-            let scaled = (nibble >> sh.to_u8()).to_i32()
+            let sh = g.a3_shift.to_u32()
+            let scaled = (nibble >> g.a3_shift).to_i32()
             let center = (8u32 >> sh).to_i32()
             (scaled - center) * 2i32
         }
@@ -439,12 +658,46 @@ fn Gb.apu_emit(mut g: Gb, ed: u32) {
 
 @overflow(wrap)
 pub fn Gb.apu_advance(mut g: Gb, dots: u32) {
-    // Work in small chunks so a long run_dots call still produces evenly
-    // spaced samples instead of one giant step followed by zero-length ones.
+    // Frame sequencer runs on the falling edge of DIV's APU bit (512 Hz).
+    let dbl = g.cgb && g.double_speed
+    let cpu_dots = if dbl { dots * 2u32 } else { dots }
+    let period: u64 = if dbl { 16384u64 } else { 8192u64 }
+    let now_sys = g.sys_counter
+    let start_sys = if now_sys >= cpu_dots.to_u64() { now_sys - cpu_dots.to_u64() } else { 0u64 }
+    if g.apu_on {
+        let edges = (now_sys / period) - (start_sys / period)
+        let e = 0u64
+        while e < edges {
+            g.apu_fs_clock()
+            e += 1u64
+        }
+    }
+    g.apu_div_bit = ((g.sys_counter >> (if dbl { 13u64 } else { 12u64 })) & 1u64) != 0u64
+    if !g.apu_on {
+        g.a3_just_read = false
+        return
+    }
     let left = dots
     while left > 0u32 {
         let chunk = if left > 8u32 { 8u32 } else { left }
         left -= chunk
+        // Wave channel sample sequencer, one 2 MHz tick (2 dots) at a time.
+        let ticks = chunk >> 1u32
+        let t = 0u32
+        while t < ticks {
+            let fetched = false
+            if g.a3_on && g.a3_dac {
+                if g.a3_timer > 0u32 { g.a3_timer -= 1u32 }
+                if g.a3_timer == 0u32 {
+                    g.a3_pos = (g.a3_pos + 1u8) & 31u8
+                    g.a3_sample = g.apu_regs[0x20u64 + ((g.a3_pos >> 1u8) & 15u8).to_u64()]
+                    g.a3_timer = 2048u32 - g.a3_freq.to_u32()
+                    fetched = true
+                }
+            }
+            g.a3_just_read = fetched
+            t += 1u32
+        }
         g.apu_since += chunk
         g.apu_an_acc += chunk * 44100u32
         while g.apu_an_acc >= 4194304u32 {

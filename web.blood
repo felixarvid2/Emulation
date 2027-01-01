@@ -80,6 +80,79 @@ pub fn gb_reset(handle: u64) -> bool {
     true
 }
 
+/// Number of completed emulated frames since power-on (for speed checks).
+@export("gb_frame_count")
+pub fn gb_frame_count(handle: u64) -> u64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u64 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.frame_count
+}
+
+/// True while the emulated console is running (not paused).
+@export("gb_is_running")
+pub fn gb_is_running(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.running
+}
+
+/// Pause or resume emulation. Returns the new running state.
+@export("gb_toggle_pause")
+pub fn gb_toggle_pause(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.model.has_rom { return false }
+    s.model.running = !s.model.running
+    s.model.acc_dots = 0.0
+    s.model.last_ms = -1.0
+    s.model.running
+}
+
+/// Sound mute flag kept in the UI model.
+@export("gb_audio_muted")
+pub fn gb_audio_muted(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.muted
+}
+
+@export("gb_set_muted")
+pub fn gb_set_muted(handle: u64, muted: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.muted = muted
+    true
+}
+
+/// Fast-forward flag: when true the core runs at 4x speed.
+@export("gb_set_fast")
+pub fn gb_set_fast(handle: u64, fast: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.fast = fast
+    true
+}
+
+/// Returns true once after EXPORT .SAV was pressed in the UI.
+@export("gb_take_export_request")
+pub fn gb_take_export_request(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let req = s.model.export_request > 0u32
+    if req { s.model.export_request = 0u32 }
+    req
+}
+
+/// Returns true once after IMPORT .SAV was pressed in the UI.
+@export("gb_take_import_request")
+pub fn gb_take_import_request(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let req = s.model.import_request > 0u32
+    if req { s.model.import_request = 0u32 }
+    req
+}
+
 /// Marks the Blood UI scene dirty so the next step repaints the cartridge panel.
 @export("gb_invalidate")
 pub fn gb_invalidate(handle: u64) -> bool {
@@ -118,9 +191,11 @@ pub fn gb_step_render(handle: u64, now_ms: f64, buttons: u8, mut out: [u8]) -> u
     s.model.last_ms = now_ms
     if s.model.running {
         flags |= 2u32
-        s.model.acc_dots += dt * 4194.304
+        let speed = if s.model.fast { 4.0 } else { 1.0 }
+        let limit = if s.model.fast { 12u32 } else { 3u32 }
+        s.model.acc_dots += dt * 4194.304 * speed
         let guard = 0u32
-        while s.model.acc_dots >= 70224.0 && guard < 3u32 {
+        while s.model.acc_dots >= 70224.0 && guard < limit {
             let used = s.model.gb.run_frame()
             s.model.acc_dots -= used.to_f64()
             if s.model.acc_dots < 0.0 { s.model.acc_dots = 0.0 }
@@ -239,6 +314,36 @@ pub fn gb_rtc_write(handle: u64, data: [u8]) -> bool {
         s.model.gb.rtc_write(i, data[i])
         i += 1u64
     }
+    true
+}
+
+/// Save the whole core state into `out`. Returns the byte length (0 on failure).
+@export("gb_state_save")
+pub fn gb_state_save(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.model.has_rom { return 0u32 }
+    let data = s.model.gb.snapshot_state()
+    if data.len() > out.len() { return 0u32 }
+    let i = 0u64
+    while i < data.len() {
+        out[i] = data[i]
+        i += 1u64
+    }
+    data.len().to_u32()
+}
+
+/// Restore a core state produced by gb_state_save.
+@export("gb_state_load")
+pub fn gb_state_load(handle: u64, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.model.has_rom { return false }
+    if !s.model.gb.restore_state(data) { return false }
+    s.model.acc_dots = 0.0
+    s.model.last_ms = -1.0
+    s.model.drawn_frame = s.model.gb.frame_count
+    ui.Scene.invalidate(mut s.surface.win)
     true
 }
 

@@ -7,6 +7,11 @@ namespace bloodboy.app
     Reset
     LoadRom
     SetPalette { idx: u8 }
+    ToggleMute
+    ExportSave
+    ImportSave
+    SaveState
+    LoadState
 }
 
 pub struct Model {
@@ -15,6 +20,12 @@ pub struct Model {
     pub running: bool = true
     pub palette: u8 = 0u8
     pub load_request: u32 = 0u32
+    pub export_request: u32 = 0u32
+    pub import_request: u32 = 0u32
+    pub save_state_request: u32 = 0u32
+    pub load_state_request: u32 = 0u32
+    pub muted: bool = false
+    pub fast: bool = false
     pub rom_file_bytes: Vec<u8> = []
     pub last_ms: f64 = -1.0
     pub acc_dots: f64 = 0.0
@@ -91,6 +102,21 @@ fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
         .SetPalette { idx } => {
             s.palette = idx & 3u8
+        }
+        .ToggleMute => {
+            s.muted = !s.muted
+        }
+        .ExportSave => {
+            s.export_request += 1u32
+        }
+        .ImportSave => {
+            s.import_request += 1u32
+        }
+        .SaveState => {
+            s.save_state_request += 1u32
+        }
+        .LoadState => {
+            s.load_state_request += 1u32
         }
     }
     move cmds
@@ -215,6 +241,18 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
         font: f_btn,
     })
 
+    let st_mute = v.style(ui.Style {
+        bg: .Some(srgb(0x261A1Eu32)),
+        hover_bg: .Some(srgb(0x332127u32)),
+        pressed_bg: .Some(srgb(0x3E262Du32)),
+        border: .Some(srgb(0x493139u32)),
+        border_w: 1.0,
+        radius: 5.0,
+        color: .Some(c_text),
+        hover_color: .Some(c_text),
+        pressed_color: .Some(c_text),
+        font: ui.Font { size_pt: 8.5, face: ui.FACE_BOLD, letter_spacing: 0.5, ..ui.Font.body() },
+    })
     let st_keycap = v.style(ui.Style {
         bg: .Some(srgb(0x261A1Eu32)),
         border: .Some(srgb(0x493139u32)),
@@ -297,7 +335,7 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
                     v.text_box("sub", subtext, .Fill, .Fixed(16.0), st_sub)
                 }
                 // transport
-                v.col("actions", ui.Box { w: .Fill, h: .Fixed(148.0), style: st_card, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+                v.col("actions", ui.Box { w: .Fill, h: .Fixed(180.0), style: st_card, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
                     v.text_box("cap", "TRANSPORT", .Fill, .Fixed(12.0), st_over)
                     v.row("btn_row", ui.Box { w: .Fill, h: .Fixed(44.0), gap: 8.0 }) { mut v =>
                         let toggle_label = if s.running { "PAUSE" } else { "RESUME" }
@@ -305,6 +343,10 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
                         v.button_box("reset", "RESET", ui.Sizing.Fixed { pt: 112.0 }, ui.Sizing.Fixed { pt: 44.0 }, st_secondary, .Reset)
                     }
                     v.button_box("load", "LOAD ROM  ·  .GB / .GBC", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 40.0 }, st_load, .LoadRom)
+                    v.row("save_row", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 8.0 }) { mut v =>
+                        v.button_box("export", "EXPORT .SAV", ui.Sizing.Fixed { pt: 156.0 }, ui.Sizing.Fixed { pt: 28.0 }, st_secondary, .ExportSave)
+                        v.button_box("import", "IMPORT .SAV", ui.Sizing.Fixed { pt: 156.0 }, ui.Sizing.Fixed { pt: 28.0 }, st_secondary, .ImportSave)
+                    }
                 }
                 // palette
                 v.col("palette", ui.Box { w: .Fill, h: .Fixed(126.0), style: st_card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
@@ -321,9 +363,13 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
                         v.col("t3", b3, |mut v| { palette_tile_body(mut v, 3u8, cur_pal, cgb_mode) })
                     }
                 }
-                // keyboard + credits
-                v.col("controls", ui.Box { w: .Fill, h: .Fixed(164.0), style: st_card, pad: ui.Insets.all(16.0), gap: 6.0 }) { mut v =>
-                    v.text_box("cap", "KEYBOARD", .Fill, .Fixed(12.0), st_over)
+                // keyboard + sound
+                v.col("controls", ui.Box { w: .Fill, h: .Fixed(132.0), style: st_card, pad: ui.Insets.all(16.0), gap: 5.0 }) { mut v =>
+                    v.row("ctrl_head", ui.Box { w: .Fill, h: .Fixed(14.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.text_box("cap", "KEYBOARD", .Fill, .Fixed(12.0), st_over)
+                        let mute_label = if s.muted { "SOUND OFF" } else { "SOUND ON" }
+                        v.button_box("mute", mute_label, ui.Sizing.Fixed { pt: 86.0 }, ui.Sizing.Fixed { pt: 16.0 }, st_mute, .ToggleMute)
+                    }
                     v.row("keys1", ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center, gap: 12.0 }) { mut v =>
                         key_group(mut v, "ARROW KEYS", "D-PAD", st_keycap, st_key_text, st_small)
                         key_group(mut v, "Z", "A", st_keycap, st_key_text, st_small)
@@ -333,9 +379,10 @@ fn draw(s: Model, mut v: ui.View<Msg>) {
                         key_group(mut v, "ENTER", "START", st_keycap, st_key_text, st_small)
                         key_group(mut v, "SHIFT", "SELECT", st_keycap, st_key_text, st_small)
                     }
-                    v.text_box("note", "Click the console, then use the keys. Drop a .gb or .gbc file to play it.", .Fill, .Fixed(14.0), st_note)
-                    v.text_box("credit1", "DEFAULT ROM  ·  TOBU TOBU GIRL", .Fill, .Fixed(12.0), st_credit)
-                    v.text_box("credit2", "Tangram Games  ·  MIT / CC BY 4.0", .Fill, .Fixed(12.0), st_credit)
+                    v.row("state_row", ui.Box { w: .Fill, h: .Fixed(20.0), gap: 8.0 }) { mut v =>
+                        v.button_box("save_state", "SAVE STATE · F5", ui.Sizing.Fixed { pt: 156.0 }, ui.Sizing.Fixed { pt: 20.0 }, st_secondary, .SaveState)
+                        v.button_box("load_state", "LOAD STATE · F9", ui.Sizing.Fixed { pt: 156.0 }, ui.Sizing.Fixed { pt: 20.0 }, st_secondary, .LoadState)
+                    }
                 }
             }
         }

@@ -67,8 +67,14 @@ pub struct Gb {
     apu_read: u64 = 0u64
     apu_an_acc: u32 = 0u32
     apu_since: u32 = 0u32
-    apu_fs_dots: u32 = 0u32
+    apu_div_bit: bool = false
+    apu_phase_odd: bool = false
+    apu_skip_fs: u8 = 0u8
     apu_fs_step: u8 = 0u8
+    apu_saved_len1: u8 = 0u8
+    apu_saved_len2: u8 = 0u8
+    apu_saved_len3: u16 = 0u16
+    apu_saved_len4: u8 = 0u8
     a1_on: bool = false
     a1_dac: bool = false
     a1_len: u8 = 0u8
@@ -86,6 +92,7 @@ pub struct Gb {
     a1_sw_timer: u8 = 0u8
     a1_sw_en: bool = false
     a1_sw_shadow: u16 = 0u16
+    a1_sw_neg_used: bool = false
     a2_on: bool = false
     a2_dac: bool = false
     a2_len: u8 = 0u8
@@ -104,6 +111,9 @@ pub struct Gb {
     a3_freq: u16 = 0u16
     a3_pos: u8 = 0u8
     a3_timer: u32 = 0u32
+    a3_sample: u8 = 0u8
+    a3_just_read: bool = false
+    a3_shift: u8 = 4u8
     a4_on: bool = false
     a4_dac: bool = false
     a4_len: u8 = 0u8
@@ -130,6 +140,7 @@ pub struct Gb {
     tac: u8 = 0u8
     timer_prev: bool = false
     tima_reload: u8 = 0u8
+    tima_reload_hit: bool = false
     if_reg: u8 = 0u8
     ie_reg: u8 = 0u8
     joyp_select: u8 = 0x30u8
@@ -137,6 +148,13 @@ pub struct Gb {
     serial_data: u8 = 0u8
     serial_ctrl: u8 = 0u8
     dma_reg: u8 = 0xFFu8
+    dma_src: u8 = 0u8
+    dma_next_src: u8 = 0u8
+    dma_index: u8 = 0u8
+    dma_delay: u8 = 0u8
+    dma_gap: u8 = 0u8
+    dma_pending: bool = false
+    dma_active: bool = false
 
     // ---- CGB system registers ----
     pub double_speed: bool = false
@@ -303,6 +321,13 @@ fn Gb.reset_regs(mut g: Gb) {
     g.stat_line = false
     g.frame_ready = false
     g.dma_reg = 0xFFu8
+    g.dma_src = 0u8
+    g.dma_next_src = 0u8
+    g.dma_index = 0u8
+    g.dma_delay = 0u8
+    g.dma_gap = 0u8
+    g.dma_pending = false
+    g.dma_active = false
     g.double_speed = false
     g.key1_armed = false
     g.vram_bank = 0u8
@@ -439,7 +464,7 @@ pub fn Gb.read8(g: Gb, addr: u16) -> u8 {
         return g.wram[g.wram_offset(a).to_u64()]
     }
     if a < 0xFEA0u32 {
-        if g.lcd_on && (g.ppu_mode == 2u8 || g.ppu_mode == 3u8) { return 0xFFu8 }
+        if g.dma_active || (g.lcd_on && (g.ppu_mode == 2u8 || g.ppu_mode == 3u8)) { return 0xFFu8 }
         return g.oam[(a - 0xFE00u32).to_u64()]
     }
     if a < 0xFF00u32 {
@@ -475,7 +500,7 @@ pub fn Gb.write8(mut g: Gb, addr: u16, val: u8) {
         return
     }
     if a < 0xFEA0u32 {
-        if g.lcd_on && (g.ppu_mode == 2u8 || g.ppu_mode == 3u8) { return }
+        if g.dma_active || (g.lcd_on && (g.ppu_mode == 2u8 || g.ppu_mode == 3u8)) { return }
         g.oam[(a - 0xFE00u32).to_u64()] = val
         return
     }
@@ -669,15 +694,14 @@ fn Gb.read_joyp(g: Gb) -> u8 {
 
 fn Gb.apu_mask(a: u32) -> u8 {
     if a == 0xFF10u32 { return 0x80u8 }
-    if a == 0xFF11u32 || a == 0xFF16u32 || a == 0xFF21u32 { return 0x3Fu8 }
-    if a == 0xFF12u32 || a == 0xFF17u32 || a == 0xFF21u32 + 1u32 { return 0x00u8 }
-    if a == 0xFF13u32 || a == 0xFF18u32 || a == 0xFF1Eu32 { return 0xFFu8 }
-    if a == 0xFF14u32 || a == 0xFF19u32 || a == 0xFF1Eu32 + 5u32 { return 0xBFu8 }
+    if a == 0xFF11u32 || a == 0xFF16u32 { return 0x3Fu8 }
+    if a == 0xFF12u32 || a == 0xFF17u32 || a == 0xFF21u32 || a == 0xFF22u32 { return 0x00u8 }
+    if a == 0xFF13u32 || a == 0xFF18u32 || a == 0xFF1Du32 { return 0xFFu8 }
+    if a == 0xFF14u32 || a == 0xFF19u32 || a == 0xFF1Eu32 || a == 0xFF23u32 { return 0xBFu8 }
+    if a == 0xFF15u32 || a == 0xFF1Fu32 || a == 0xFF20u32 { return 0xFFu8 }
     if a == 0xFF1Au32 { return 0x7Fu8 }
-    if a == 0xFF1Bu32 || a == 0xFF20u32 { return 0xFFu8 }
+    if a == 0xFF1Bu32 { return 0xFFu8 }
     if a == 0xFF1Cu32 { return 0x9Fu8 }
-    if a == 0xFF1Du32 { return 0xFFu8 }
-    if a == 0xFF23u32 { return 0xBFu8 }
     if a == 0xFF24u32 || a == 0xFF25u32 { return 0x00u8 }
     0xFFu8
 }
@@ -705,7 +729,7 @@ fn Gb.read_io(g: Gb, a: u32) -> u8 {
         return g.apu_regs[(a - 0xFF10u32).to_u64()] | apu_mask(a)
     }
     if a >= 0xFF30u32 && a <= 0xFF3Fu32 {
-        return g.apu_regs[(a - 0xFF10u32).to_u64()]
+        return g.apu_read_wave(a)
     }
     if a == 0xFF40u32 { return g.lcdc }
     if a == 0xFF41u32 {
@@ -757,7 +781,10 @@ fn Gb.read_io(g: Gb, a: u32) -> u8 {
         return 0xFFu8
     }
     if a == 0xFF69u32 {
-        if g.cgb { return g.pal_bg[(g.bg_pal_idx & 0x3Fu8).to_u64()] }
+        if g.cgb {
+            if g.lcd_on && g.ppu_mode == 3u8 { return 0xFFu8 }
+            return g.pal_bg[(g.bg_pal_idx & 0x3Fu8).to_u64()]
+        }
         return 0xFFu8
     }
     if a == 0xFF6Au32 {
@@ -769,7 +796,10 @@ fn Gb.read_io(g: Gb, a: u32) -> u8 {
         return 0xFFu8
     }
     if a == 0xFF6Bu32 {
-        if g.cgb { return g.pal_obj[(g.obj_pal_idx & 0x3Fu8).to_u64()] }
+        if g.cgb {
+            if g.lcd_on && g.ppu_mode == 3u8 { return 0xFFu8 }
+            return g.pal_obj[(g.obj_pal_idx & 0x3Fu8).to_u64()]
+        }
         return 0xFFu8
     }
     if a == 0xFF70u32 {
@@ -799,27 +829,54 @@ fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
         return
     }
     if a == 0xFF04u32 {
+        // Resetting DIV can produce a falling edge on the selected bit.
+        let old = g.timer_signal()
         g.sys_counter = 0u64
-        g.timer_prev = g.timer_signal()
+        g.timer_prev = false
+        if old { g.timer_increment() }
         return
     }
-    if a == 0xFF05u32 { g.tima = val; return }
-    if a == 0xFF06u32 { g.tma = val; return }
+    if a == 0xFF05u32 {
+        // Writes during the reload cycle are ignored; TIMA is reloaded from TMA.
+        if g.tima_reload == 0u8 && !g.tima_reload_hit { g.tima = val }
+        return
+    }
+    if a == 0xFF06u32 {
+        g.tma = val
+        // Writing TMA while a reload is pending reloads TIMA immediately.
+        if g.tima_reload > 0u8 || g.tima_reload_hit { g.tima = val }
+        return
+    }
     if a == 0xFF07u32 {
+        let old = g.timer_signal()
         g.tac = val & 0x07u8
-        g.timer_prev = g.timer_signal()
+        let new = g.timer_signal()
+        if old && !new { g.timer_increment() }
+        g.timer_prev = new
         return
     }
     if a == 0xFF0Fu32 { g.if_reg = val & 0x1Fu8; return }
     if a >= 0xFF10u32 && a <= 0xFF3Fu32 {
         if a == 0xFF26u32 {
             let was = g.apu_on
-            g.apu_on = (val & 0x80u8) != 0u8
-            if was && !g.apu_on { g.apu_power_off() }
-            if !was && g.apu_on { g.apu_power_on() }
+            let now = (val & 0x80u8) != 0u8
+            if was && !now {
+                g.apu_on = false
+                g.apu_power_off()
+            } else if !was && now {
+                g.apu_on = true
+                g.apu_power_on()
+            }
             return
         }
-        if !g.apu_on && a <= 0xFF25u32 { return }
+        if a >= 0xFF30u32 {
+            g.apu_write_wave(a, val)
+            return
+        }
+        if !g.apu_on {
+            g.apu_off_length(a, val)
+            return
+        }
         g.apu_write(a, val)
         return
     }
@@ -854,14 +911,11 @@ fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
     if a == 0xFF43u32 { g.scx = val; return }
     if a == 0xFF45u32 { g.lyc = val; g.update_stat_line(); return }
     if a == 0xFF46u32 {
+        // OAM DMA starts after a short delay and copies one byte per M-cycle.
         g.dma_reg = val
-        let src = val.to_u16() << 8u16
-        let i = 0u64
-        while i < 160u64 {
-            let b = g.read8(src.wrapping_add(i.to_u16()))
-            g.oam[i] = b
-            i += 1u64
-        }
+        g.dma_next_src = val
+        g.dma_delay = 8u8
+        g.dma_pending = true
         return
     }
     if a == 0xFF47u32 { g.bgp = val; return }
@@ -915,6 +969,7 @@ fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
     }
     if a == 0xFF69u32 {
         if g.cgb {
+            if g.lcd_on && g.ppu_mode == 3u8 { return }
             let i = g.bg_pal_idx & 0x3Fu8
             g.pal_bg[i.to_u64()] = val
             if g.bg_pal_auto { g.bg_pal_idx = (i + 1u8) & 0x3Fu8 }
@@ -930,6 +985,7 @@ fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
     }
     if a == 0xFF6Bu32 {
         if g.cgb {
+            if g.lcd_on && g.ppu_mode == 3u8 { return }
             let i = g.obj_pal_idx & 0x3Fu8
             g.pal_obj[i.to_u64()] = val
             if g.obj_pal_auto { g.obj_pal_idx = (i + 1u8) & 0x3Fu8 }
@@ -1010,23 +1066,80 @@ fn Gb.timer_signal(g: Gb) -> bool {
     ((g.sys_counter >> shift) & 1u64) != 0u64
 }
 
+fn Gb.timer_increment(mut g: Gb) {
+    if g.tima == 0xFFu8 {
+        g.tima = 0u8
+        g.tima_reload = 4u8
+        g.if_reg |= 0x04u8
+    } else {
+        g.tima = g.tima.wrapping_add(1u8)
+    }
+}
+
 @overflow(wrap)
 fn Gb.timer_tick(mut g: Gb) {
     if g.tima_reload > 0u8 {
         g.tima_reload -= 1u8
-        if g.tima_reload == 0u8 { g.tima = g.tma }
-    }
-    let signal = g.timer_signal()
-    if g.timer_prev && !signal {
-        if g.tima == 0xFFu8 {
-            g.tima = 0u8
-            g.tima_reload = 4u8
-            g.if_reg |= 0x04u8
-        } else {
-            g.tima = g.tima.wrapping_add(1u8)
+        if g.tima_reload == 0u8 {
+            g.tima = g.tma
+            g.tima_reload_hit = true
         }
     }
+    let signal = g.timer_signal()
+    if g.timer_prev && !signal { g.timer_increment() }
     g.timer_prev = signal
+}
+
+fn Gb.dma_read(g: Gb, addr: u16) -> u8 {
+    let a = addr.to_u32()
+    if a >= 0xFE00u32 {
+        if g.cgb { return 0xFFu8 }
+        let mapped = 0xDE00u32 | (a & 0x1FFu32)
+        return g.read8(mapped.to_u16())
+    }
+    return g.read8(addr)
+}
+
+fn Gb.dma_copy_byte(mut g: Gb) {
+    let i = g.dma_index
+    let src = (g.dma_src.to_u16() << 8u16).wrapping_add(i.to_u16())
+    let b = g.dma_read(src)
+    if i < 160u8 { g.oam[i.to_u64()] = b }
+    g.dma_index += 1u8
+    if g.dma_index >= 160u8 {
+        g.dma_active = false
+        g.dma_gap = 0u8
+    }
+}
+
+fn Gb.dma_tick(mut g: Gb) {
+    if g.dma_pending {
+        if g.dma_delay > 0u8 { g.dma_delay -= 1u8 }
+        if g.dma_delay == 0u8 {
+            g.dma_pending = false
+            g.dma_active = true
+            g.dma_src = g.dma_next_src
+            g.dma_index = 0u8
+            g.dma_gap = 0u8
+            return
+        }
+        if g.dma_active {
+            if g.dma_gap > 0u8 {
+                g.dma_gap -= 1u8
+            } else {
+                g.dma_copy_byte()
+                if g.dma_active { g.dma_gap = 3u8 }
+            }
+        }
+        return
+    }
+    if !g.dma_active { return }
+    if g.dma_gap > 0u8 {
+        g.dma_gap -= 1u8
+        return
+    }
+    g.dma_copy_byte()
+    if g.dma_active { g.dma_gap = 3u8 }
 }
 
 @overflow(wrap)
@@ -1040,11 +1153,12 @@ pub fn Gb.run_dots(mut g: Gb, dots: u32) {
     while i < dots {
         g.sys_counter = g.sys_counter.wrapping_add(1u64)
         g.timer_tick()
+        g.dma_tick()
         if (!fast || (i & 1u32) == 1u32) && g.lcd_on { g.ppu_tick() }
         i += 1u32
     }
     g.rtc_advance(slow_dots)
-    if g.apu_on { g.apu_advance(slow_dots) }
+    g.apu_advance(slow_dots)
 }
 
 @overflow(wrap)
@@ -1126,6 +1240,7 @@ pub fn Gb.run_frame(mut g: Gb) -> u32 {
 /// One CPU M-cycle (4 dots) with no memory access.
 fn Gb.cpu_cycle(mut g: Gb) {
     if g.cpu_ticking {
+        g.tima_reload_hit = false
         g.run_dots(4u32)
         g.cpu_m_used += 1u32
     }
@@ -2148,3 +2263,569 @@ pub fn Gb.reg_a(g: Gb) -> u8 { g.cpu.a }
 pub fn Gb.reg_f(g: Gb) -> u8 { g.cpu.f }
 pub fn Gb.reg_pc(g: Gb) -> u16 { g.cpu.pc }
 pub fn Gb.reg_sp(g: Gb) -> u16 { g.cpu.sp }
+
+/// Advance the MBC3 clock by a number of wall-clock seconds (for offline time).
+@overflow(wrap)
+pub fn Gb.rtc_add_seconds(mut g: Gb, seconds: u64) {
+    if !g.has_rtc { return }
+    if (g.rtc_dh & 0x40u8) != 0u8 { return }
+    let prev_day = g.rtc_dl.to_u64() | ((g.rtc_dh & 1u8).to_u64() << 8u64)
+    let total = g.rtc_s.to_u64() + g.rtc_m.to_u64() * 60u64 + g.rtc_h.to_u64() * 3600u64 + seconds
+    let add_days = total / 86400u64
+    let rem = total % 86400u64
+    let nd = prev_day + add_days
+    if nd > 511u64 {
+        g.rtc_dh |= 0x80u8
+        nd = nd & 0x1FFu64
+    }
+    g.rtc_s = (rem % 60u64).to_u8()
+    g.rtc_m = ((rem / 60u64) % 60u64).to_u8()
+    g.rtc_h = (rem / 3600u64).to_u8()
+    g.rtc_dl = (nd & 0xFFu64).to_u8()
+    g.rtc_dh = (g.rtc_dh & 0xFEu8) | ((nd >> 8u64) & 1u64).to_u8()
+}
+
+// ===========================================================================
+// Save states: serialize the whole core state into a byte vector.
+// Excludes ROM, framebuffer caches and buffered audio samples.
+// ===========================================================================
+
+fn pu16(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push(((v >> 8u16) & 0xFFu16).to_u8())
+}
+
+fn pu32(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+fn pu64(mut out: Vec<u8>, v: u64) {
+    pu32(mut out, (v & 0xFFFFFFFFu64).to_u32())
+    pu32(mut out, ((v >> 32u64) & 0xFFFFFFFFu64).to_u32())
+}
+
+fn rd8(data: [u8], p: u64) -> u8 {
+    if p < data.len() { data[p] } else { 0u8 }
+}
+
+fn rd16(data: [u8], p: u64) -> u16 {
+    rd8(data, p).to_u16() | (rd8(data, p + 1u64).to_u16() << 8u16)
+}
+
+fn rd32(data: [u8], p: u64) -> u32 {
+    rd16(data, p).to_u32() | (rd16(data, p + 2u64).to_u32() << 16u32)
+}
+
+fn rd64(data: [u8], p: u64) -> u64 {
+    rd32(data, p).to_u64() | (rd32(data, p + 4u64).to_u64() << 32u64)
+}
+
+pub fn Gb.snapshot_state(g: Gb) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(0x42u8)
+    out.push(0x42u8)
+    out.push(0x53u8)
+    out.push(0x01u8)
+    pu32(mut out, g.cart_ram.len().to_u32())
+    { let i = 0u64; while i < g.cart_ram.len() { out.push(g.cart_ram[i]); i += 1u64 } }
+    out.push(match g.mbc { .None => 0u8, .Mbc1 => 1u8, .Mbc2 => 2u8, .Mbc3 => 3u8, .Mbc5 => 4u8 })
+    out.push(if g.ram_enabled { 1u8 } else { 0u8 })
+    pu16(mut out, g.rom_bank)
+    out.push(g.ram_bank)
+    out.push(g.bank_mode)
+    out.push(g.rtc_select)
+    out.push(g.rtc_latch)
+    out.push(if g.has_battery { 1u8 } else { 0u8 })
+    out.push(if g.has_rtc { 1u8 } else { 0u8 })
+    out.push(g.rtc_s)
+    out.push(g.rtc_m)
+    out.push(g.rtc_h)
+    out.push(g.rtc_dl)
+    out.push(g.rtc_dh)
+    { let i = 0u64; while i < 5u64 { out.push(g.rtc_latched[i]); i += 1u64 } }
+    pu32(mut out, g.rtc_dots)
+    out.push(if g.cgb { 1u8 } else { 0u8 })
+    { let i = 0u64; while i < 16384u64 { out.push(g.vram[i]); i += 1u64 } }
+    { let i = 0u64; while i < 32768u64 { out.push(g.wram[i]); i += 1u64 } }
+    { let i = 0u64; while i < 160u64 { out.push(g.oam[i]); i += 1u64 } }
+    { let i = 0u64; while i < 127u64 { out.push(g.hram[i]); i += 1u64 } }
+    { let i = 0u64; while i < 48u64 { out.push(g.apu_regs[i]); i += 1u64 } }
+    out.push(if g.apu_on { 1u8 } else { 0u8 })
+    pu32(mut out, g.apu_an_acc)
+    pu32(mut out, g.apu_since)
+    out.push(if g.apu_div_bit { 1u8 } else { 0u8 })
+    out.push(if g.apu_phase_odd { 1u8 } else { 0u8 })
+    out.push(g.apu_skip_fs)
+    out.push(g.apu_fs_step)
+    out.push(g.apu_saved_len1)
+    out.push(g.apu_saved_len2)
+    pu16(mut out, g.apu_saved_len3)
+    out.push(g.apu_saved_len4)
+    out.push(if g.a1_on { 1u8 } else { 0u8 })
+    out.push(if g.a1_dac { 1u8 } else { 0u8 })
+    out.push(g.a1_len)
+    out.push(if g.a1_len_en { 1u8 } else { 0u8 })
+    out.push(g.a1_duty)
+    pu32(mut out, g.a1_phase)
+    pu16(mut out, g.a1_freq)
+    out.push(g.a1_vol)
+    out.push(if g.a1_env_dir { 1u8 } else { 0u8 })
+    out.push(g.a1_env_period)
+    out.push(g.a1_env_timer)
+    out.push(g.a1_sw_period)
+    out.push(if g.a1_sw_dir { 1u8 } else { 0u8 })
+    out.push(g.a1_sw_shift)
+    out.push(g.a1_sw_timer)
+    out.push(if g.a1_sw_en { 1u8 } else { 0u8 })
+    pu16(mut out, g.a1_sw_shadow)
+    out.push(if g.a1_sw_neg_used { 1u8 } else { 0u8 })
+    out.push(if g.a2_on { 1u8 } else { 0u8 })
+    out.push(if g.a2_dac { 1u8 } else { 0u8 })
+    out.push(g.a2_len)
+    out.push(if g.a2_len_en { 1u8 } else { 0u8 })
+    out.push(g.a2_duty)
+    pu32(mut out, g.a2_phase)
+    pu16(mut out, g.a2_freq)
+    out.push(g.a2_vol)
+    out.push(if g.a2_env_dir { 1u8 } else { 0u8 })
+    out.push(g.a2_env_period)
+    out.push(g.a2_env_timer)
+    out.push(if g.a3_on { 1u8 } else { 0u8 })
+    out.push(if g.a3_dac { 1u8 } else { 0u8 })
+    pu16(mut out, g.a3_len)
+    out.push(if g.a3_len_en { 1u8 } else { 0u8 })
+    pu16(mut out, g.a3_freq)
+    out.push(g.a3_pos)
+    pu32(mut out, g.a3_timer)
+    out.push(g.a3_sample)
+    out.push(if g.a3_just_read { 1u8 } else { 0u8 })
+    out.push(g.a3_shift)
+    out.push(if g.a4_on { 1u8 } else { 0u8 })
+    out.push(if g.a4_dac { 1u8 } else { 0u8 })
+    out.push(g.a4_len)
+    out.push(if g.a4_len_en { 1u8 } else { 0u8 })
+    out.push(g.a4_vol)
+    out.push(if g.a4_env_dir { 1u8 } else { 0u8 })
+    out.push(g.a4_env_period)
+    out.push(g.a4_env_timer)
+    pu32(mut out, g.a4_timer)
+    pu16(mut out, g.a4_lfsr)
+    out.push(g.a4_shift)
+    out.push(if g.a4_width { 1u8 } else { 0u8 })
+    out.push(g.a4_div)
+    out.push(g.cpu.a)
+    out.push(g.cpu.f)
+    out.push(g.cpu.b)
+    out.push(g.cpu.c)
+    out.push(g.cpu.d)
+    out.push(g.cpu.e)
+    out.push(g.cpu.h)
+    out.push(g.cpu.l)
+    pu16(mut out, g.cpu.sp)
+    pu16(mut out, g.cpu.pc)
+    out.push(if g.cpu.ime { 1u8 } else { 0u8 })
+    out.push(if g.cpu.halted { 1u8 } else { 0u8 })
+    out.push(if g.cpu.halt_bug { 1u8 } else { 0u8 })
+    out.push(g.cpu.ime_delay)
+    out.push(if g.cpu_ticking { 1u8 } else { 0u8 })
+    pu32(mut out, g.cpu_m_used)
+    pu64(mut out, g.sys_counter)
+    out.push(g.tima)
+    out.push(g.tma)
+    out.push(g.tac)
+    out.push(if g.timer_prev { 1u8 } else { 0u8 })
+    out.push(g.tima_reload)
+    out.push(if g.tima_reload_hit { 1u8 } else { 0u8 })
+    out.push(g.if_reg)
+    out.push(g.ie_reg)
+    out.push(g.joyp_select)
+    out.push(g.buttons)
+    out.push(g.serial_data)
+    out.push(g.serial_ctrl)
+    out.push(g.dma_reg)
+    out.push(g.dma_src)
+    out.push(g.dma_next_src)
+    out.push(g.dma_index)
+    out.push(g.dma_delay)
+    out.push(g.dma_gap)
+    out.push(if g.dma_pending { 1u8 } else { 0u8 })
+    out.push(if g.dma_active { 1u8 } else { 0u8 })
+    out.push(if g.double_speed { 1u8 } else { 0u8 })
+    out.push(if g.key1_armed { 1u8 } else { 0u8 })
+    out.push(g.vram_bank)
+    out.push(g.wram_bank)
+    out.push(g.bg_pal_idx)
+    out.push(if g.bg_pal_auto { 1u8 } else { 0u8 })
+    out.push(g.obj_pal_idx)
+    out.push(if g.obj_pal_auto { 1u8 } else { 0u8 })
+    { let i = 0u64; while i < 64u64 { out.push(g.pal_bg[i]); i += 1u64 } }
+    { let i = 0u64; while i < 64u64 { out.push(g.pal_obj[i]); i += 1u64 } }
+    out.push(g.hdma_src_hi)
+    out.push(g.hdma_src_lo)
+    out.push(g.hdma_dst_hi)
+    out.push(g.hdma_dst_lo)
+    out.push(g.hdma_blocks)
+    out.push(if g.hdma_active { 1u8 } else { 0u8 })
+    out.push(g.hdma_read_low)
+    out.push(g.lcdc)
+    out.push(g.stat_enable)
+    out.push(g.scy)
+    out.push(g.scx)
+    out.push(g.ly)
+    out.push(g.lyc)
+    out.push(g.bgp)
+    out.push(g.obp0)
+    out.push(g.obp1)
+    out.push(g.wy)
+    out.push(g.wx)
+    out.push(if g.lcd_on { 1u8 } else { 0u8 })
+    out.push(g.ppu_mode)
+    pu16(mut out, g.ppu_dots)
+    out.push(g.win_line)
+    out.push(if g.stat_line { 1u8 } else { 0u8 })
+    pu64(mut out, g.frame_count)
+    out.push(if g.frame_ready { 1u8 } else { 0u8 })
+    out
+}
+
+pub fn Gb.restore_state(mut g: Gb, data: [u8]) -> bool {
+    if data.len() < 8u64 { return false }
+    if rd8(data, 0u64) != 0x42u8 || rd8(data, 1u64) != 0x42u8 || rd8(data, 2u64) != 0x53u8 || rd8(data, 3u64) != 0x01u8 { return false }
+    let p = 4u64
+    { let n = rd32(data, p).to_u64(); p += 4u64
+      if p + n > data.len() { return false }
+      let v: Vec<u8> = []
+      let i = 0u64
+      while i < n { v.push(rd8(data, p + i)); i += 1u64 }
+      g.cart_ram = move v
+      p += n }
+    g.mbc = match rd8(data, p) { 1u8 => .Mbc1, 2u8 => .Mbc2, 3u8 => .Mbc3, 4u8 => .Mbc5, _ => .None }
+    p += 1u64
+    g.ram_enabled = rd8(data, p) != 0u8
+    p += 1u64
+    g.rom_bank = rd16(data, p)
+    p += 2u64
+    g.ram_bank = rd8(data, p)
+    p += 1u64
+    g.bank_mode = rd8(data, p)
+    p += 1u64
+    g.rtc_select = rd8(data, p)
+    p += 1u64
+    g.rtc_latch = rd8(data, p)
+    p += 1u64
+    g.has_battery = rd8(data, p) != 0u8
+    p += 1u64
+    g.has_rtc = rd8(data, p) != 0u8
+    p += 1u64
+    g.rtc_s = rd8(data, p)
+    p += 1u64
+    g.rtc_m = rd8(data, p)
+    p += 1u64
+    g.rtc_h = rd8(data, p)
+    p += 1u64
+    g.rtc_dl = rd8(data, p)
+    p += 1u64
+    g.rtc_dh = rd8(data, p)
+    p += 1u64
+    if p + 5u64 > data.len() { return false }
+    { let i = 0u64; while i < 5u64 { g.rtc_latched[i] = rd8(data, p + i); i += 1u64 } }
+    p += 5u64
+    g.rtc_dots = rd32(data, p)
+    p += 4u64
+    g.cgb = rd8(data, p) != 0u8
+    p += 1u64
+    if p + 16384u64 > data.len() { return false }
+    { let i = 0u64; while i < 16384u64 { g.vram[i] = rd8(data, p + i); i += 1u64 } }
+    p += 16384u64
+    if p + 32768u64 > data.len() { return false }
+    { let i = 0u64; while i < 32768u64 { g.wram[i] = rd8(data, p + i); i += 1u64 } }
+    p += 32768u64
+    if p + 160u64 > data.len() { return false }
+    { let i = 0u64; while i < 160u64 { g.oam[i] = rd8(data, p + i); i += 1u64 } }
+    p += 160u64
+    if p + 127u64 > data.len() { return false }
+    { let i = 0u64; while i < 127u64 { g.hram[i] = rd8(data, p + i); i += 1u64 } }
+    p += 127u64
+    if p + 48u64 > data.len() { return false }
+    { let i = 0u64; while i < 48u64 { g.apu_regs[i] = rd8(data, p + i); i += 1u64 } }
+    p += 48u64
+    g.apu_on = rd8(data, p) != 0u8
+    p += 1u64
+    g.apu_an_acc = rd32(data, p)
+    p += 4u64
+    g.apu_since = rd32(data, p)
+    p += 4u64
+    g.apu_div_bit = rd8(data, p) != 0u8
+    p += 1u64
+    g.apu_phase_odd = rd8(data, p) != 0u8
+    p += 1u64
+    g.apu_skip_fs = rd8(data, p)
+    p += 1u64
+    g.apu_fs_step = rd8(data, p)
+    p += 1u64
+    g.apu_saved_len1 = rd8(data, p)
+    p += 1u64
+    g.apu_saved_len2 = rd8(data, p)
+    p += 1u64
+    g.apu_saved_len3 = rd16(data, p)
+    p += 2u64
+    g.apu_saved_len4 = rd8(data, p)
+    p += 1u64
+    g.a1_on = rd8(data, p) != 0u8
+    p += 1u64
+    g.a1_dac = rd8(data, p) != 0u8
+    p += 1u64
+    g.a1_len = rd8(data, p)
+    p += 1u64
+    g.a1_len_en = rd8(data, p) != 0u8
+    p += 1u64
+    g.a1_duty = rd8(data, p)
+    p += 1u64
+    g.a1_phase = rd32(data, p)
+    p += 4u64
+    g.a1_freq = rd16(data, p)
+    p += 2u64
+    g.a1_vol = rd8(data, p)
+    p += 1u64
+    g.a1_env_dir = rd8(data, p) != 0u8
+    p += 1u64
+    g.a1_env_period = rd8(data, p)
+    p += 1u64
+    g.a1_env_timer = rd8(data, p)
+    p += 1u64
+    g.a1_sw_period = rd8(data, p)
+    p += 1u64
+    g.a1_sw_dir = rd8(data, p) != 0u8
+    p += 1u64
+    g.a1_sw_shift = rd8(data, p)
+    p += 1u64
+    g.a1_sw_timer = rd8(data, p)
+    p += 1u64
+    g.a1_sw_en = rd8(data, p) != 0u8
+    p += 1u64
+    g.a1_sw_shadow = rd16(data, p)
+    p += 2u64
+    g.a1_sw_neg_used = rd8(data, p) != 0u8
+    p += 1u64
+    g.a2_on = rd8(data, p) != 0u8
+    p += 1u64
+    g.a2_dac = rd8(data, p) != 0u8
+    p += 1u64
+    g.a2_len = rd8(data, p)
+    p += 1u64
+    g.a2_len_en = rd8(data, p) != 0u8
+    p += 1u64
+    g.a2_duty = rd8(data, p)
+    p += 1u64
+    g.a2_phase = rd32(data, p)
+    p += 4u64
+    g.a2_freq = rd16(data, p)
+    p += 2u64
+    g.a2_vol = rd8(data, p)
+    p += 1u64
+    g.a2_env_dir = rd8(data, p) != 0u8
+    p += 1u64
+    g.a2_env_period = rd8(data, p)
+    p += 1u64
+    g.a2_env_timer = rd8(data, p)
+    p += 1u64
+    g.a3_on = rd8(data, p) != 0u8
+    p += 1u64
+    g.a3_dac = rd8(data, p) != 0u8
+    p += 1u64
+    g.a3_len = rd16(data, p)
+    p += 2u64
+    g.a3_len_en = rd8(data, p) != 0u8
+    p += 1u64
+    g.a3_freq = rd16(data, p)
+    p += 2u64
+    g.a3_pos = rd8(data, p)
+    p += 1u64
+    g.a3_timer = rd32(data, p)
+    p += 4u64
+    g.a3_sample = rd8(data, p)
+    p += 1u64
+    g.a3_just_read = rd8(data, p) != 0u8
+    p += 1u64
+    g.a3_shift = rd8(data, p)
+    p += 1u64
+    g.a4_on = rd8(data, p) != 0u8
+    p += 1u64
+    g.a4_dac = rd8(data, p) != 0u8
+    p += 1u64
+    g.a4_len = rd8(data, p)
+    p += 1u64
+    g.a4_len_en = rd8(data, p) != 0u8
+    p += 1u64
+    g.a4_vol = rd8(data, p)
+    p += 1u64
+    g.a4_env_dir = rd8(data, p) != 0u8
+    p += 1u64
+    g.a4_env_period = rd8(data, p)
+    p += 1u64
+    g.a4_env_timer = rd8(data, p)
+    p += 1u64
+    g.a4_timer = rd32(data, p)
+    p += 4u64
+    g.a4_lfsr = rd16(data, p)
+    p += 2u64
+    g.a4_shift = rd8(data, p)
+    p += 1u64
+    g.a4_width = rd8(data, p) != 0u8
+    p += 1u64
+    g.a4_div = rd8(data, p)
+    p += 1u64
+    g.cpu.a = rd8(data, p)
+    p += 1u64
+    g.cpu.f = rd8(data, p)
+    p += 1u64
+    g.cpu.b = rd8(data, p)
+    p += 1u64
+    g.cpu.c = rd8(data, p)
+    p += 1u64
+    g.cpu.d = rd8(data, p)
+    p += 1u64
+    g.cpu.e = rd8(data, p)
+    p += 1u64
+    g.cpu.h = rd8(data, p)
+    p += 1u64
+    g.cpu.l = rd8(data, p)
+    p += 1u64
+    g.cpu.sp = rd16(data, p)
+    p += 2u64
+    g.cpu.pc = rd16(data, p)
+    p += 2u64
+    g.cpu.ime = rd8(data, p) != 0u8
+    p += 1u64
+    g.cpu.halted = rd8(data, p) != 0u8
+    p += 1u64
+    g.cpu.halt_bug = rd8(data, p) != 0u8
+    p += 1u64
+    g.cpu.ime_delay = rd8(data, p)
+    p += 1u64
+    g.cpu_ticking = rd8(data, p) != 0u8
+    p += 1u64
+    g.cpu_m_used = rd32(data, p)
+    p += 4u64
+    g.sys_counter = rd64(data, p)
+    p += 8u64
+    g.tima = rd8(data, p)
+    p += 1u64
+    g.tma = rd8(data, p)
+    p += 1u64
+    g.tac = rd8(data, p)
+    p += 1u64
+    g.timer_prev = rd8(data, p) != 0u8
+    p += 1u64
+    g.tima_reload = rd8(data, p)
+    p += 1u64
+    g.tima_reload_hit = rd8(data, p) != 0u8
+    p += 1u64
+    g.if_reg = rd8(data, p)
+    p += 1u64
+    g.ie_reg = rd8(data, p)
+    p += 1u64
+    g.joyp_select = rd8(data, p)
+    p += 1u64
+    g.buttons = rd8(data, p)
+    p += 1u64
+    g.serial_data = rd8(data, p)
+    p += 1u64
+    g.serial_ctrl = rd8(data, p)
+    p += 1u64
+    g.dma_reg = rd8(data, p)
+    p += 1u64
+    g.dma_src = rd8(data, p)
+    p += 1u64
+    g.dma_next_src = rd8(data, p)
+    p += 1u64
+    g.dma_index = rd8(data, p)
+    p += 1u64
+    g.dma_delay = rd8(data, p)
+    p += 1u64
+    g.dma_gap = rd8(data, p)
+    p += 1u64
+    g.dma_pending = rd8(data, p) != 0u8
+    p += 1u64
+    g.dma_active = rd8(data, p) != 0u8
+    p += 1u64
+    g.double_speed = rd8(data, p) != 0u8
+    p += 1u64
+    g.key1_armed = rd8(data, p) != 0u8
+    p += 1u64
+    g.vram_bank = rd8(data, p)
+    p += 1u64
+    g.wram_bank = rd8(data, p)
+    p += 1u64
+    g.bg_pal_idx = rd8(data, p)
+    p += 1u64
+    g.bg_pal_auto = rd8(data, p) != 0u8
+    p += 1u64
+    g.obj_pal_idx = rd8(data, p)
+    p += 1u64
+    g.obj_pal_auto = rd8(data, p) != 0u8
+    p += 1u64
+    if p + 64u64 > data.len() { return false }
+    { let i = 0u64; while i < 64u64 { g.pal_bg[i] = rd8(data, p + i); i += 1u64 } }
+    p += 64u64
+    if p + 64u64 > data.len() { return false }
+    { let i = 0u64; while i < 64u64 { g.pal_obj[i] = rd8(data, p + i); i += 1u64 } }
+    p += 64u64
+    g.hdma_src_hi = rd8(data, p)
+    p += 1u64
+    g.hdma_src_lo = rd8(data, p)
+    p += 1u64
+    g.hdma_dst_hi = rd8(data, p)
+    p += 1u64
+    g.hdma_dst_lo = rd8(data, p)
+    p += 1u64
+    g.hdma_blocks = rd8(data, p)
+    p += 1u64
+    g.hdma_active = rd8(data, p) != 0u8
+    p += 1u64
+    g.hdma_read_low = rd8(data, p)
+    p += 1u64
+    g.lcdc = rd8(data, p)
+    p += 1u64
+    g.stat_enable = rd8(data, p)
+    p += 1u64
+    g.scy = rd8(data, p)
+    p += 1u64
+    g.scx = rd8(data, p)
+    p += 1u64
+    g.ly = rd8(data, p)
+    p += 1u64
+    g.lyc = rd8(data, p)
+    p += 1u64
+    g.bgp = rd8(data, p)
+    p += 1u64
+    g.obp0 = rd8(data, p)
+    p += 1u64
+    g.obp1 = rd8(data, p)
+    p += 1u64
+    g.wy = rd8(data, p)
+    p += 1u64
+    g.wx = rd8(data, p)
+    p += 1u64
+    g.lcd_on = rd8(data, p) != 0u8
+    p += 1u64
+    g.ppu_mode = rd8(data, p)
+    p += 1u64
+    g.ppu_dots = rd16(data, p)
+    p += 2u64
+    g.win_line = rd8(data, p)
+    p += 1u64
+    g.stat_line = rd8(data, p) != 0u8
+    p += 1u64
+    g.frame_count = rd64(data, p)
+    p += 8u64
+    g.frame_ready = rd8(data, p) != 0u8
+    p += 1u64
+    g.apu_pcm = []
+    g.apu_read = 0u64
+    g.frame_ready = false
+    p == data.len()
+}

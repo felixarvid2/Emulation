@@ -72,12 +72,34 @@ pub fn main() -> u8 {
         }
         let rtc_path = "${path}.rtc"
         let has_rtc_sav = g.rtc_enabled()
+        let now_ns = std.sys.Clock.wall().ns
+        let now_secs: u64 = if now_ns > 0i64 { (now_ns / 1000000000i64).to_u64() } else { 0u64 }
         if has_rtc_sav {
             let rtc_in = std.sys.Fs.read(rtc_path) catch { _ => [] }
-            let ri = 0u64
-            while ri < 5u64 && ri < rtc_in.len() {
-                g.rtc_write(ri, rtc_in[ri])
-                ri += 1u64
+            let is_v2 = rtc_in.len() >= 17u64 && rtc_in[0] == 0x52u8 && rtc_in[1] == 0x54u8 && rtc_in[2] == 0x43u8 && rtc_in[3] == 0x31u8
+            if is_v2 {
+                let ri = 0u64
+                while ri < 5u64 {
+                    g.rtc_write(ri, rtc_in[4u64 + ri])
+                    ri += 1u64
+                }
+                let ts = 0u64
+                let tk = 0u64
+                while tk < 8u64 {
+                    ts |= rtc_in[9u64 + tk].to_u64() << (tk * 8u64)
+                    tk += 1u64
+                }
+                if now_secs > ts {
+                    let elapsed = now_secs - ts
+                    g.rtc_add_seconds(elapsed)
+                    let _ = say("rtc offline: +${elapsed}s\n") ?? ()
+                }
+            } else {
+                let ri = 0u64
+                while ri < 5u64 && ri < rtc_in.len() {
+                    g.rtc_write(ri, rtc_in[ri])
+                    ri += 1u64
+                }
             }
         }
         let hw = if g.is_cgb() { "CGB" } else { "DMG" }
@@ -109,10 +131,19 @@ pub fn main() -> u8 {
         }
         if has_rtc_sav {
             let rtc_out: Vec<u8> = []
+            rtc_out.push(0x52u8)
+            rtc_out.push(0x54u8)
+            rtc_out.push(0x43u8)
+            rtc_out.push(0x31u8)
             let ri = 0u64
             while ri < 5u64 {
                 rtc_out.push(g.rtc_read(ri))
                 ri += 1u64
+            }
+            let tk = 0u64
+            while tk < 8u64 {
+                rtc_out.push(((now_secs >> (tk * 8u64)) & 0xFFu64).to_u8())
+                tk += 1u64
             }
             let _ = std.sys.Fs.write(rtc_path, rtc_out) catch { _ => () }
         }

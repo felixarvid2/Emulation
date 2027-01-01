@@ -773,3 +773,106 @@ test "battery save ram access" {
     assert !g2.has_battery_save()
     assert g2.save_size() == 0u64
 }
+
+test "save state round trip restores core" {
+    // LD A,0; loop: INC A; LD (C000),A; JR loop
+    let g = run_prog([0x3Eu8, 0x00u8, 0x3Cu8, 0xEAu8, 0x00u8, 0xC0u8, 0x18u8, 0xFAu8], 10u32)
+    assert g.cpu.a == 3u8
+    assert g.read8(0xC000u16) == 3u8
+    let pc0 = g.reg_pc()
+    let snap = g.snapshot_state()
+    assert snap.len() > 49000u64
+    let _ = g.step_instruction()
+    let _ = g.step_instruction()
+    let _ = g.step_instruction()
+    assert g.cpu.a == 4u8
+    assert g.read8(0xC000u16) == 4u8
+    assert g.restore_state(snap)
+    assert g.cpu.a == 3u8
+    assert g.read8(0xC000u16) == 3u8
+    assert g.reg_pc() == pc0
+    let _ = g.step_instruction()
+    let _ = g.step_instruction()
+    let _ = g.step_instruction()
+    assert g.cpu.a == 4u8
+    assert g.read8(0xC000u16) == 4u8
+    // Truncated or foreign data must be rejected.
+    let g2 = blank_gb()
+    assert !g2.restore_state([0x00u8, 0x01u8])
+    let cut = snap[0u64..100u64]
+    assert !g2.restore_state(cut)
+}
+
+test "oam dma delayed copy and access lock" {
+    let g = blank_gb()
+    g.write8(0xFF40u16, 0x00u8) // LCD off
+    let i = 0u16
+    while i < 160u16 {
+        g.write8(0xC000u16 + i, (i & 0xFFu16).to_u8())
+        i += 1u16
+    }
+    g.write8(0xFE00u16, 0x99u8)
+    g.write8(0xFF46u16, 0xC0u8)
+    // M1: DMA is starting; OAM is still accessible.
+    g.run_dots(4u32)
+    assert g.read8(0xFE00u16) == 0x99u8
+    // M2: DMA is active; OAM reads return FF and CPU writes are ignored.
+    g.run_dots(4u32)
+    assert g.read8(0xFE00u16) == 0xFFu8
+    g.write8(0xFE01u16, 0x77u8)
+    // First byte is copied during M3.
+    g.run_dots(4u32)
+    assert g.oam[0u64] == 0u8
+    g.run_dots(640u32)
+    assert g.read8(0xFE00u16) == 0u8
+    assert g.read8(0xFE01u16) == 1u8
+    assert g.read8(0xFE9Fu16) == 0x9Fu8
+}
+
+test "timer div tac and reload writes" {
+    let g = blank_gb()
+    g.apu_on = false
+    g.write8(0xFF40u16, 0x00u8) // LCD off
+    g.write8(0xFF07u16, 0x05u8) // enable, 16-dot clock (bit 3)
+    g.write8(0xFF06u16, 0x40u8)
+    g.write8(0xFF05u16, 0x10u8)
+    g.run_dots(16u32) // falling edge of bit 3 at dot 16
+    assert g.read8(0xFF05u16) == 0x11u8
+    g.run_dots(8u32) // bit 3 is high now
+    assert g.read8(0xFF05u16) == 0x11u8
+    g.write8(0xFF04u16, 0x00u8) // DIV reset creates a falling edge
+    assert g.read8(0xFF05u16) == 0x12u8
+    g.run_dots(8u32)
+    g.write8(0xFF07u16, 0x04u8) // changing the clock while high increments once
+    assert g.read8(0xFF05u16) == 0x13u8
+    g.write8(0xFF07u16, 0x05u8)
+    g.write8(0xFF04u16, 0x00u8)
+    g.write8(0xFF05u16, 0xFFu8)
+    g.run_dots(16u32) // overflow: TIMA reads 0 while the reload is pending
+    assert g.read8(0xFF05u16) == 0x00u8
+    g.write8(0xFF06u16, 0x77u8) // TMA write during reload updates TIMA
+    assert g.read8(0xFF05u16) == 0x77u8
+    g.run_dots(4u32)
+    assert g.read8(0xFF05u16) == 0x77u8
+}
+
+test "rtc offline seconds and halt" {
+    let g = blank_mbc3(0x10u8)
+    g.apu_on = false
+    g.write8(0xFF40u16, 0x00u8)
+    g.rtc_write(0u64, 59u8)
+    g.rtc_write(1u64, 59u8)
+    g.rtc_write(2u64, 23u8)
+    g.rtc_write(3u64, 0u8)
+    g.rtc_write(4u64, 0u8)
+    g.rtc_add_seconds(3661u64)
+    assert g.rtc_read(0u64) == 0u8
+    assert g.rtc_read(1u64) == 1u8
+    assert g.rtc_read(2u64) == 1u8
+    assert g.rtc_read(3u64) == 1u8
+    assert g.rtc_read(4u64) == 0u8
+    g.rtc_write(4u64, 0x40u8) // halt bit freezes the clock
+    g.rtc_add_seconds(100u64)
+    assert g.rtc_read(0u64) == 0u8
+    assert g.rtc_read(1u64) == 1u8
+}
