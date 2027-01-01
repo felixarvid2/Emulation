@@ -8,17 +8,18 @@ En Game Boy (DMG)‑ och Game Boy Color (CGB)‑emulator skriven i [Blood](https
 
 ## Innehåll
 
-- **Kärna (`gb.blood`, `apu.blood`)** – DMG‑ och CGB‑hårdvara i ren Blood: CPU (alla opcodes, CB‑prefix, HALT‑bugg, EI‑fördröjning, avbrott) med M‑cycle‑exakt minnes‑ och I/O‑timing, minnesbuss, kassettstyrning MBC1/MBC2/MBC3/MBC5, PPU som ritar per scanline (bakgrund, fönster, sprites, prioritet, STAT/LYC), timer, joypad, serial och cykelnoggrann APU med fyra kanaler.
+- **Kärna (`gb.blood`, `apu.blood`)** – DMG‑ och CGB‑hårdvara i ren Blood: CPU (alla opcodes, CB‑prefix, HALT‑bugg, EI‑fördröjning, avbrott) med M‑cycle‑exakt minnes‑ och I/O‑timing, minnesbuss, kassettstyrning MBC1/MBC2/MBC3/MBC5, PPU som ritar per scanline (bakgrund, fönster, sprites, prioritet, STAT/LYC, mode 3‑längd och LCD‑påslagning), timer, joypad, serial och cykelnoggrann APU med fyra kanaler. Efter start utan boot‑ROM sätts DMG‑hårdvarans startvärden och DIV/serial‑fas enligt Mooneye (dmgABCmgb).
 - **Timer** – DIV/TAC/TIMA/TMA följer hårdvarans kantbeteende: skrivning till DIV eller TAC kan ge en fallande kant som ökar TIMA, och TIMA/TMA under pågående omladdning hanteras enligt Mooneye‑testerna.
 - **OAM‑DMA och PPU‑lås** – skrivning till FF46 startar en fördröjd OAM‑DMA (2 M‑cykler innan start, sedan 160 byte med en byte per M‑cykel, med omstart och DMG‑källmappning). Under DMA är OAM låst för CPU:n; VRAM och CGB‑palett‑RAM är låsta under PPU‑mode 3 och OAM under mode 2–3.
-- **APU** – frame sequencer styrd av DIV‑biten, längdkontroller, svep, envelope, vågkanal med wave‑RAM‑beteende och brus‑LFSR. Alla tolv Blargg `dmg_sound`‑tester passerar.
+- **DMG:s OAM‑bugg** – i DMG‑läge korrumperar OAM‑åtkomster och 16‑bitars inkrement/dekrement (INC/DEC rp, PUSH/POP, LD A,(HL±)) i FE00–FEFF under PPU‑mode 2 raderna som PPU‑skanningen läser, enligt hårdvarans mönster (skrivning, läsning och radspecifika fall). CGB‑läget påverkas inte. LCD‑påslagning synkroniserar första raden 4 punkter tidigare, som på DMG.
+- **APU** – frame sequencer styrd av DIV‑biten, längdkontroller, svep, envelope, vågkanal med wave‑RAM‑beteende och brus‑LFSR. Alla tolv Blargg `dmg_sound`‑tester passerar. Enhetstesterna kontrollerar att alla fyra kanalerna ger ljud, stereo‑panorering (NR51) och 44,1 kHz‑utgång. Webbläsaren begär AudioContext i 44,1 kHz med `latencyHint: "interactive"`, resamplar om webbläsaren använder annan frekvens och kastar gammalt buffrat ljud när ljudet startar.
 - **Batterisparning och RTC** – patroner med batteri (MBC1/2/3/5) sparar sitt RAM automatiskt. I webbläsaren sparas RAM och MBC3‑klockan i `localStorage` per ROM‑filnamn och återställs när samma fil laddas igen; klockan räknar även tid som webbläsaren var stängd. Första gången ett RTC‑spel startas utan sparad klocka sätts tiden från enhetens lokala tid (spel som ställer in klockan själva skriver över den). CLI använder `<rom>.sav` och `<rom>.rtc`; `.rtc`‑filen innehåller en tidsstämpel så att klockan räknar offline‑tid mellan CLI‑körningar. Panelen visar `BATTERY` för sådana patroner.
-- **Snabbsparningar** – hela emulatorns tillstånd (CPU, minne, PPU, timer, APU, mapper och RTC) sparas och läses med **F5**/**F9** eller knapparna **SAVE STATE**/**LOAD STATE**. En snabbplats per ROM sparas i `localStorage`.
+- **Snabbsparningar** – hela emulatorns tillstånd (CPU, minne, PPU, timer, APU, serial/länkkabel, mapper och RTC) sparas i **fyra snabbplatser per ROM**. **F5**/**F9** eller **SAVE · F5**/**LOAD · F9** sparar och läser den valda platsen; **SLOT** växlar 1–4, **F1–F4** sparar respektive plats och **Shift+F1–F4** läser den. **EXPORT STATE**/**IMPORT STATE** skriver och läser en `.state`-fil. När sidan stängs eller döljs sparas en automatisk snabbplats som återupptas nästa gång samma ROM laddas (stäng av med `localStorage.setItem('bloodboy:autosave', '0')`).
 - **Game Boy Color** – CGB‑ och CGB‑kompatibla patroner (flagga `0x80`/`0xC0`) startar i CGB‑läge: 15‑bitars färgpaletter (8 bakgrunds‑ och 8 spritepaletter via BGPI/BGPD och OBPI/OBPD), två VRAM‑bankar med tile‑attribut (palett, VRAM‑bank, X/Y‑flip, BG‑till‑OAM‑prioritet), åtta WRAM‑bankar (SVBK), HDMA/GDMA (FF51–FF55) och dubbel hastighet via KEY1/STOP. I webbläsaren visas CGB‑spelets egna färger och panelen visar `CGB-001` / `CGB COLOR` i stället för DMG‑paletterna.
-- **Gränssnitt (`ui.blood`, `web.blood`, `web/`)** – Blood UI ritar konsolen, knapparna och paletterna i WebAssembly via Bloods officiella `ui.web`. Webbläsarens `player.js` matar emulatorn per bildruta, ritar 160×144‑bilden på canvasen och skickar ljud via AudioWorklet (`web/audio-worklet.js`, med ScriptProcessor som reserv). Spelkontroller (Gamepad‑API) och pekskärmknappar på mobil stöds också.
-- **Mobil layout** – på smala porträttskärmar visas en stor spelyta med knapprad under (LOAD ROM, PAUSE, RESET, SOUND, EXPORT/IMPORT .SAV, SAVE/LOAD STATE) och styrkors/knappar längst ned. I landskap ligger panelen ovanför pekskärmknapparna.
-- **PWA och offline** – `web/manifest.webmanifest`, `web/sw.js` och `web/pwa.js` gör sidan installerbar. Service workern förcachar sidan, standardrommarna och ikonerna så att spelet startar utan nätverk. Öka `CACHE_VERSION` i `web/sw.js` när webbfilerna ändras.
-- **CLI (`cli.blood`)** – huvudlös körare för test‑ROM och skärmdumpar (PPM). Läser och skriver batterisparfiler bredvid ROM‑filen.
+- **Gränssnitt (`ui.blood`, `web.blood`, `web/`)** – Blood UI ritar konsolen, knapparna och paletterna i WebAssembly via Bloods officiella `ui.web`. Webbläsarens `player.js` matar emulatorn per bildruta, ritar 160×144‑bilden på canvasen och skickar ljud via AudioWorklet (`web/audio-worklet.js`, med ScriptProcessor som reserv). Spelkontroller (Gamepad‑API) och pekskärmknappar på mobil stöds också. Panelen har **SLOT**, **EXPORT/IMPORT STATE**, **FULLSCREEN**, **REMAP**, **MODE DMG/CGB**, **LINK ON/OFF** och **UPDATE APP**. **REMAP** öppnar en dialog där varje knapp (styrkors, A, B, Start, Select) kan ges en ny tangent och en ny spelkontrollsknapp; inställningarna sparas i `localStorage` och kan återställas. **MODE** växlar CGB‑kompatibla patroner mellan DMG‑ och CGB‑läge (konsolen startas om). **LINK** kopplar ihop två flikar på samma origin via `BroadcastChannel` så att serial‑överföringar utbyter bytes som en lokal länkkabel. **UPDATE APP** rensar service worker och cache och laddar om sidan.
+- **Mobil layout** – på smala porträttskärmar visas en stor spelyta med knapprad under (LOAD ROM, PAUSE, RESET, SOUND, EXPORT/IMPORT .SAV, SAVE/LOAD STATE, SLOT, EXPORT/IMPORT STATE, FULLSCREEN) och styrkors/knappar längst ned. I landskap ligger panelen ovanför pekskärmknapparna.
+- **PWA och offline** – `web/manifest.webmanifest`, `web/sw.js` och `web/pwa.js` gör sidan installerbar. Service workern förcachar sidan, standardrommarna och ikonerna så att spelet startar utan nätverk. Öka `CACHE_VERSION` i `web/sw.js` när webbfilerna ändras. Knappen **UPDATE APP** tar bort gamla cachar och service workers och laddar om sidan för att hämta en ny version.
+- **CLI (`cli.blood`)** – huvudlös körare för test‑ROM och skärmdumpar (PPM). Läser och skriver batterisparfiler bredvid ROM‑filen. Flaggan `--dmg` tvingar DMG‑läge även för patroner med CGB‑flagga `0x80` (till exempel Blarggs test‑ROM).
 
 ## Kör webbversionen
 
@@ -46,10 +47,14 @@ Klicka på konsolen en gång (ger fokus och startar ljudet), använd sedan tange
 | Enter | Start |
 | Shift | Select |
 | Håll Tab | Snabbspolning (4×) |
-| F5 | Spara snabbsparning |
-| F9 | Läs snabbsparning |
+| F1–F4 | Spara snabbsparning i plats 1–4 |
+| Shift+F1–F4 | Läs snabbsparning från plats 1–4 |
+| F5 | Spara snabbsparning i vald plats |
+| F9 | Läs snabbsparning från vald plats |
 
-**PAUSE/RESUME**, **RESET**, **LOAD ROM**, **EXPORT .SAV**/**IMPORT .SAV** (batterisparfiler), **SAVE STATE · F5**/**LOAD STATE · F9**, **SOUND ON/OFF** och de fyra paletterna (BLOOD, DMG, POCKET, NOIR) styrs med musen eller tangentbordet (Tab + Enter).
+**PAUSE/RESUME**, **RESET**, **LOAD ROM**, **EXPORT .SAV**/**IMPORT .SAV** (batterisparfiler), **SAVE · F5**/**LOAD · F9**, **SLOT**, **EXPORT STATE**/**IMPORT STATE**, **FULLSCREEN**, **REMAP**, **MODE DMG/CGB**, **LINK ON/OFF**, **UPDATE APP**, **SOUND ON/OFF** och de fyra paletterna (BLOOD, DMG, POCKET, NOIR) styrs med musen eller tangentbordet (Tab + Enter). Tangentbord och spelkontroll kan bytas i **REMAP**-dialogen.
+
+För lokal länkkabel: öppna sidan i två flikar, slå på **LINK ON** i båda och ladda ett länkkabelspel i varje flik. Överföringen går mellan flikarna på samma enhet och samma origin; ingen server behövs.
 
 En standardkontroll (Gamepad‑API) fungerar direkt: A/B, Start/Select, styrkors och vänster spak. På telefon och surfplatta visas en stor skärm, knappraden och pekskärmknappar. Spel med batteri sparar automatiskt till webbläsarens `localStorage`. Sidan kan läggas till på hemskärmen och fungerar offline efter första besöket.
 
@@ -83,36 +88,40 @@ CI i `.github/workflows/ci.yml` kör JavaScript‑syntaxkontroll, `blood check` 
 
 Kört i den här miljön (Blood 0.0.29):
 
-- `blood test --engine vm`: **33 enhetstester**, alla gröna. De täcker CPU, PPU, timer (inkl. DIV/TAC‑kanter och omladdning), OAM‑DMA‑fördröjning och lås, MBC, APU, EI;HALT, CGB (detektering, VRAM/WRAM‑bankar, palett‑RAM, dubbel hastighet, CGB‑PPU, HDMA/GDMA), MBC3‑RTC (tick, latch, överrullning, halt, spara/ladda och offline‑sekunder) samt batterispar‑API, snabbsparning (spara, ändra, läs tillbaka, avvisa trunkerad data) och PWA‑oberoende kärnlogik.
+- `blood test --engine vm`: **39 enhetstester**, alla gröna. De täcker CPU, PPU (inkl. mode 3‑längd, STAT och LCD‑påslagning), timer (inkl. DIV/TAC‑kanter och omladdning), OAM‑DMA‑fördröjning och lås, DMG:s OAM‑bugg (skrivning, läsning och avstängd i CGB), MBC, APU (alla fyra kanalerna och stereo‑panorering), EI;HALT, serial/länkkabel (byte‑utbyte master/slave), modellväxling för CGB‑patroner, CGB (detektering, VRAM/WRAM‑bankar, palett‑RAM, dubbel hastighet, CGB‑PPU, HDMA/GDMA), MBC3‑RTC (tick, latch, överrullning, halt, spara/ladda och offline‑sekunder) samt batterispar‑API, snabbsparning (spara, ändra, läs tillbaka, avvisa trunkerad data) och PWA‑oberoende kärnlogik.
 - Blargg `cpu_instrs.gb`: alla 11 deltester + `Passed`.
 - Blargg `instr_timing.gb`: `Passed`.
 - Blargg `mem_timing.gb`: alla tre deltester + `Passed`.
 - Blargg `halt_bug.gb`: `Passed`.
 - Blargg `dmg_sound`: **12 av 12** tester visar `Passed` (01 registers, 02 len ctr, 03 trigger, 04 sweep, 05 sweep details, 06 overflow on trigger, 07 len sweep period sync, 08 len ctr during power, 09 wave read while on, 10 wave trigger while on, 11 regs after power, 12 wave write while on).
-- Blargg `oam_bug`: **2 av 8** visar `Passed` (`3-non_causes`, `6-timing_no_bug`); övriga kräver DMG:s OAM‑bugg (se begränsningar).
-- Mooneye acceptanstester (75 ROM:ar i denna miljö): **51 passerar**. Alla fem OAM‑DMA‑testerna, alla `timer`‑tester utom `tima_write_reloading`, samt `cpu_instrs`‑nära CPU‑tester som `call_timing`, `jp_timing`, `push_timing`, `pop_timing`, `ret_timing`, `reti_timing`, `rst_timing`, `add_sp_e_timing`, `ld_hl_sp_e_timing`, `ei_timing`, `intr_timing`, `rapid_di_ei` och `instr__daa` passerar. Kvarvarande fel är främst PPU‑timing (mode 3‑längd/STAT/LCD‑påslagning), vissa boot‑ och `-S`/`-mgb`/`-sgb`/`-dmg0`‑varianter, `ei_sequence`, `interrupts__ie_push`, `serial__boot_sclk_align` och `timer__tima_write_reloading`.
+- Blargg `oam_bug` (körd med `--dmg`): samlings‑ROM:en `oam_bug.gb` visar `01:ok` till `08:ok` och `Passed`. Enskilda ROM visar `Passed` för 1–6 och 8; `7-timing_effect` ensam skriver över sin egen 8 KiB‑kassett‑RAM och blir vit (samma beteende som på hårdvara och i SameBoy), men delprov 7 ger `07:ok` i samlings‑ROM:en.
+- Mooneye acceptanstester (75 ROM:ar i denna miljö): **66 passerar, 9 fel**. Alla 13 `timer`‑tester (inkl. `tima_write_reloading`), alla fem OAM‑DMA‑testerna, PPU‑timinggruppen (`hblank_ly_scx_timing-GS`, `intr_2_mode0_timing`, `intr_2_mode0_timing_sprites`, `intr_2_mode3_timing`, `intr_2_oam_ok_timing`, `lcdon_timing-GS`, `lcdon_write_timing-GS`, `stat_lyc_onoff`, `vblank_stat_intr-GS`), `ei_sequence`, `interrupts__ie_push`, `serial/boot_sclk_align-dmgABCmgb`, `boot_div-dmgABCmgb`, `boot_hwio-dmgABCmgb`, `boot_regs-dmgABC` och övriga DMG ABC‑CPU‑/timingtester passerar. De 9 kvarvarande felen är modellspecifika startvärden: `boot_div-S`, `boot_div2-S`, `boot_div-dmg0`, `boot_hwio-S`, `boot_hwio-dmg0`, `boot_regs-dmg0`, `boot_regs-mgb`, `boot_regs-sgb` och `boot_regs-sgb2`.
+- `scripts/check.sh`: `blood check`, alla 39 enhetstester, CLI‑bygge, WASM‑bygge, `mem_timing.gb`, `instr_timing.gb`, `cpu_instrs.gb`, `oam_bug.gb` och båda acid2‑ROM:erna passerar.
 - `dmg-acid2.gb`: 0 pixelfel av 23040 mot referensbilden.
 - `cgb-acid2.gbc`: 0 pixelfel av 23040 mot referensbilden.
 - `tobu.gb` (Tobu Tobu Girl), `2048.gb` och µCity (`ucity.gbc`, CGB, MBC5): startar, ritar och spelar i CLI och webbläsaren.
 - Snabbspolning: uppmätt 61 fps normalt mot 242 fps med Tab (cirka 4×) i förhandsvisningen.
-- Snabbsparningar i webbläsaren: F5 sparade 58 018 byte för `tobu.gb`, F9 återställde bildrutanumret från 131 till 41 och visade `Loaded state`; knapparna finns i panelen och i mobilknappraden.
-- Ljud av/på: gain växlar 0 ↔ 0.7, etiketten `SOUND ON/OFF` och `localStorage` följer med.
-- `.sav` export/import i webbläsaren: export gav 8192 byte, import av en ändrad fil gav förväntad skärmfärg och lagrad byte.
-- RTC i webbläsaren: första starten satte klockan från enhetens lokala tid (samma timme/minut/sekund), sparade tidsstämpeln och räknade sedan uppåt; en lagrad klocka (+3 s) återställdes korrekt. CLI:s `<rom>.rtc` sparade tidsstämpel och räknade +3661 s offline (23:59:59 → dag 1, 01:01:00).
-- PWA: service workern cachade 18 filer under `bloodboy-v5`; efter omladdning med nätverket avstängt startade sidan och `tobu.gb` spelade offline.
-- Mobil layout: vid 390×844 visas stor skärm (356×320), åtta knappar i tre rader och pekskärm från y=704 utan överlapp; landskap 844×390 har panelen ovanför pekskärmen.
+- Snabbsparningar: fyra platser sparades och lästes i webbläsaren (`tobu.gb` 58 036 byte per plats); `F5`, `F9`, `F1–F4`, `Shift+F1–F4` och **SLOT** växlar/skriver/läser platsen. Automatisk snabbplats sparades och återupptogs vid omladdning (`Resumed auto-save`).
+- Export/import av snabbsparning: **EXPORT STATE** gav `test-cgb.slot3.state` (49 844 byte); filen importerades till plats 4 med `Imported ... -> slot 4` och rätt storlek.
+- Ljud: AudioWorklet i 44,1 kHz, alla fyra kanaler gav ljud (peak 0,48) och stereo‑panorering testades i enhetstest. Uppmätt fördröjning i webbläsaren efter buffertjustering: **26,7 ms** (16,7 ms kö + 10 ms `baseLatency`, 0 ms `outputLatency`). Ljudet är kontrollerat med tester, vågform och nivå; det är inte lyssnat på av en människa i denna miljö.
+- Tangentbords‑ och spelkontrollbyte: **REMAP** öppnades, A ändrades från `KeyZ` till `KeyC`, och **RESET DEFAULTS** återställde till `KeyZ`.
+- Manuell modellväxling: `cgb-acid2.gbc` växlade CGB → DMG → CGB med **MODE**‑knappen (kontrollerat i sparningstillståndet); DMG‑patroner förblir DMG.
+- Länkkabel: två flikar med master‑ och slave‑test‑ROM utbytte en byte via `BroadcastChannel` (master skickade 21 försök och fick 1 svar, slave tog emot 1 byte, båda `pending` 0).
+- Fullskärm: **FULLSCREEN** satte `document.fullscreenElement` och Escape lämnade fullskärm.
+- PWA‑cache: **UPDATE APP** tog bort gamla cachar och service workers, laddade om sidan och registrerade `bloodboy-v7` igen.
+- Mobil layout: vid 390×844 visar den mobila vyn skärmen och 12 knappar i fyra rader utan att överlappa styrkorset längst ned.
 - GitHub Pages: sidan bygger och publiceras automatiskt från `web/`.
 
 ## Kända begränsningar
 
-- Batterisparfiler och snabbsparningar i webbläsaren ligger i `localStorage` och följer därför webbläsaren och enheten; de synkas inte mellan enheter. Det finns en snabbplats per ROM, och snabbsparningen innehåller inte ROM‑bilden (samma ROM måste vara laddad).
-- DMG:s OAM‑bugg (korruption vid OAM‑åtkomst och INC/DEC rp under mode 2/3) är inte implementerad, så `oam_bug` 1, 2, 4, 5, 7 och 8 misslyckas.
-- En timer‑detalj (`timer__tima_write_reloading`) och flera PPU‑/boot‑timingtester i Mooneye är fortfarande fel. LCD‑påslagning och mode 3‑längder är förenklade.
-- APU:n klarar alla `dmg_sound`‑tester men ljudet är inte lyssnat på av en människa i denna miljö; endast nivå, buffert och vågform är kontrollerade.
+- Batterisparfiler och snabbsparningar i webbläsaren ligger i `localStorage` och följer därför webbläsaren och enheten; de synkas inte mellan enheter. Snabbsparningen innehåller inte ROM‑bilden (samma ROM måste vara laddad).
+- Blargg `oam_bug`‑ROM:erna har CGB‑flagga `0x80`; i CGB‑läge finns ingen OAM‑bugg på hårdvaran, så kör dem med `--dmg` för att testa DMG‑beteendet. Enskilda `7-timing_effect` skriver ut mer än 8 KiB och kraschar på samma sätt som på hårdvara; använd samlings‑ROM:en för delprov 7.
+- Startvärden för DMG0, MGB, SGB, SGB2 och andra modeller än DMG ABC kan inte väljas ännu. Därför återstår 9 modellspecifika Mooneye‑tester; alla DMG ABC‑tester och de delade `dmgABCmgb`‑testerna passerar.
+- APU:n klarar alla `dmg_sound`‑tester och alla fyra kanalerna är kontrollerade, men ljudet är inte lyssnat på av en människa i denna miljö.
 - Den inbyggda `web/`‑värden är Bloods `ui.web`‑host med Canvas 2D (WebGPU är avstängt så förhandsvisning fungerar utan GPU). Desktopfönster med native wgpu är inte byggt här eftersom wgpu‑native och Wayland/XCB‑paket saknas i miljön.
 - CGB‑läget saknar infraröd port, SGB saknas helt, och CGB‑starttillståndet sätts direkt i stället för via en boot‑ROM.
-- Länkkabel/Serial‑transfer är inte emulerad (endast enkelriktad test‑UART).
-- PWA‑cachen uppdateras när `CACHE_VERSION` i `web/sw.js` höjs; nya filer måste också läggas till i `PRECACHE`.
+- Länkkabeln använder `BroadcastChannel` mellan två flikar på samma enhet och samma origin. Den går inte över nätverk/WebRTC och är testad med master/slave‑test‑ROM, inte med alla kommersiella länkkabelspel.
+- PWA‑cachen uppdateras när `CACHE_VERSION` i `web/sw.js` höjs; nya filer måste också läggas till i `PRECACHE`. **UPDATE APP** tömmer cachen och laddar om sidan.
 
 ## Filstruktur
 

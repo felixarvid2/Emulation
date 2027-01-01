@@ -1,6 +1,6 @@
 // BLOODBOY service worker: precache the static app shell and play offline.
 // Bump CACHE_VERSION whenever the cached files change in a release.
-const CACHE_VERSION = 'bloodboy-v5'
+const CACHE_VERSION = 'bloodboy-v7'
 const CACHE_PREFIX = 'bloodboy-'
 
 // Everything the page needs to boot and play the bundled default ROMs.
@@ -122,4 +122,8 @@ self.addEventListener('fetch', event => {
     event.waitUntil(networkPromise.then(() => undefined))
   }
   event.respondWith(handleFetch(event, url, cacheKey, networkPromise))
+})
+
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting()
 })

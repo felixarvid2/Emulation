@@ -23,7 +23,12 @@ pub fn Gb.apu_reset(mut g: Gb) {
     g.apu_saved_len4 = 0u8
     let i = 0u64
     while i < 48u64 { g.apu_regs[i] = 0u8; i += 1u64 }
+    g.apu_regs[1u64] = 0x80u8
+    g.apu_regs[2u64] = 0xF3u8
+    g.apu_regs[0x14u64] = 0x77u8
+    g.apu_regs[0x15u64] = 0xF3u8
     g.apu_clear_channels()
+    g.a1_on = true
 }
 
 fn Gb.apu_clear_channels(mut g: Gb) {
@@ -707,6 +712,12 @@ pub fn Gb.apu_advance(mut g: Gb, dots: u32) {
             g.apu_emit(ed)
         }
     }
+}
+
+/// Drops queued PCM samples (used when audio starts so old silence is not played late).
+pub fn Gb.audio_clear(mut g: Gb) {
+    g.apu_pcm = []
+    g.apu_read = 0u64
 }
 
 /// Copies buffered stereo i16 samples out to the host. Returns the count of i16 values.

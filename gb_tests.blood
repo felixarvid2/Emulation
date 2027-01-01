@@ -14,6 +14,26 @@ fn blank_gb() -> Gb {
     g
 }
 
+
+fn sound_gb() -> Gb {
+    let g = blank_gb()
+    g.write8(0xFF26u16, 0x00u8) // power off clears channels
+    g.write8(0xFF26u16, 0x80u8) // power on
+    g.write8(0xFF24u16, 0x77u8) // max master volume
+    g.write8(0xFF25u16, 0xFFu8) // all channels both sides
+    g
+}
+
+fn loud_samples(g: Gb) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    while i + 1u64 < g.apu_pcm.len() {
+        if g.apu_pcm[i] != 0i16 || g.apu_pcm[i + 1u64] != 0i16 { n += 1u64 }
+        i += 2u64
+    }
+    n
+}
+
 fn blank_cgb() -> Gb {
     let rom: Vec<u8> = []
     let i = 0u64
@@ -289,6 +309,86 @@ test "apu square channel makes sound" {
     assert g.apu_pcm.len() == before
 }
 
+test "all four apu channels make sound" {
+    // Square 1
+    let g = sound_gb()
+    g.write8(0xFF11u16, 0x80u8)
+    g.write8(0xFF12u16, 0xF0u8)
+    g.write8(0xFF13u16, 0x00u8)
+    g.write8(0xFF14u16, 0x87u8)
+    assert (g.read8(0xFF26u16) & 0x01u8) != 0u8
+    g.run_dots(20000u32)
+    assert loud_samples(g) > 20u64
+    // Square 2
+    g = sound_gb()
+    g.write8(0xFF16u16, 0x80u8)
+    g.write8(0xFF17u16, 0xF0u8)
+    g.write8(0xFF18u16, 0x00u8)
+    g.write8(0xFF19u16, 0x87u8)
+    assert (g.read8(0xFF26u16) & 0x02u8) != 0u8
+    g.run_dots(20000u32)
+    assert loud_samples(g) > 20u64
+    // Wave channel with an alternating waveform
+    g = sound_gb()
+    let i = 0u64
+    while i < 16u64 {
+        g.write8((0xFF30u16 + i.to_u16()), if (i & 1u64) == 0u64 { 0xFFu8 } else { 0x00u8 })
+        i += 1u64
+    }
+    g.write8(0xFF1Au16, 0x80u8)
+    g.write8(0xFF1Bu16, 0x00u8)
+    g.write8(0xFF1Cu16, 0x20u8)
+    g.write8(0xFF1Du16, 0x00u8)
+    g.write8(0xFF1Eu16, 0x87u8)
+    assert (g.read8(0xFF26u16) & 0x04u8) != 0u8
+    g.run_dots(20000u32)
+    assert loud_samples(g) > 20u64
+    // Noise channel
+    g = sound_gb()
+    g.write8(0xFF20u16, 0x00u8)
+    g.write8(0xFF21u16, 0xF0u8)
+    g.write8(0xFF22u16, 0x11u8)
+    g.write8(0xFF23u16, 0x80u8)
+    assert (g.read8(0xFF26u16) & 0x08u8) != 0u8
+    g.run_dots(20000u32)
+    assert loud_samples(g) > 20u64
+    // Stereo panning: square 1 left only, then right only.
+    g = sound_gb()
+    g.write8(0xFF25u16, 0x10u8)
+    g.write8(0xFF11u16, 0x80u8)
+    g.write8(0xFF12u16, 0xF0u8)
+    g.write8(0xFF13u16, 0x00u8)
+    g.write8(0xFF14u16, 0x87u8)
+    g.run_dots(10000u32)
+    let left_loud = 0u64
+    let right_loud = 0u64
+    let k = 0u64
+    while k + 1u64 < g.apu_pcm.len() {
+        if g.apu_pcm[k] != 0i16 { left_loud += 1u64 }
+        if g.apu_pcm[k + 1u64] != 0i16 { right_loud += 1u64 }
+        k += 2u64
+    }
+    assert left_loud > 10u64
+    assert right_loud == 0u64
+    g = sound_gb()
+    g.write8(0xFF25u16, 0x01u8)
+    g.write8(0xFF11u16, 0x80u8)
+    g.write8(0xFF12u16, 0xF0u8)
+    g.write8(0xFF13u16, 0x00u8)
+    g.write8(0xFF14u16, 0x87u8)
+    g.run_dots(10000u32)
+    left_loud = 0u64
+    right_loud = 0u64
+    k = 0u64
+    while k + 1u64 < g.apu_pcm.len() {
+        if g.apu_pcm[k] != 0i16 { left_loud += 1u64 }
+        if g.apu_pcm[k + 1u64] != 0i16 { right_loud += 1u64 }
+        k += 2u64
+    }
+    assert left_loud == 0u64
+    assert right_loud > 10u64
+}
+
 test "apu length counter disables channel" {
     let g = blank_gb()
     g.write8(0xFF26u16, 0x80u8)
@@ -304,6 +404,7 @@ test "apu length counter disables channel" {
 
 test "timer ticks and interrupt" {
     let g = blank_gb()
+    g.write8(0xFF04u16, 0x00u8) // start DIV from a known phase
     // TAC = 0x05: enable, 262144 Hz (every 16 T-cycles). TMA = 0xAB.
     g.write8(0xFF07u16, 0x05u8)
     g.write8(0xFF06u16, 0xABu8)
@@ -389,7 +490,7 @@ test "ppu vblank and mode timing" {
     g.ppu_dots = 0u16
     g.ly = 0u8
     g.if_reg = 0u8
-    g.run_dots(80u32)
+    g.run_dots(81u32)
     assert g.mode() == 3u8
     g.run_dots(172u32)
     assert g.mode() == 0u8
@@ -484,6 +585,53 @@ test "ppu window" {
     assert g.pixel(20u32, 1u32) == 2u8
 }
 
+
+test "serial link cable byte exchange" {
+    let a = blank_gb()
+    let b = blank_gb()
+    a.set_link(true)
+    b.set_link(true)
+    // Console A starts a master transfer with byte 0xAB.
+    a.write8(0xFF01u16, 0xABu8)
+    a.write8(0xFF02u16, 0x81u8)
+    assert a.link_pending_state() == 2u8
+    assert a.link_out_byte() == 0xABu8
+    // Console B is a slave waiting for the clock.
+    b.write8(0xFF01u16, 0xCDu8)
+    b.write8(0xFF02u16, 0x80u8)
+    assert b.link_pending_state() == 1u8
+    assert b.link_out_byte() == 0xCDu8
+    // Exchange bytes.
+    assert a.link_deliver(0xCDu8)
+    assert b.link_deliver(0xABu8)
+    assert a.read8(0xFF01u16) == 0xCDu8
+    assert b.read8(0xFF01u16) == 0xABu8
+    assert (a.read8(0xFF02u16) & 0x80u8) == 0u8
+    assert (b.read8(0xFF02u16) & 0x80u8) == 0u8
+    assert (a.if_reg & 0x08u8) != 0u8
+    assert (b.if_reg & 0x08u8) != 0u8
+    assert a.link_pending_state() == 0u8
+    assert b.link_pending_state() == 0u8
+}
+
+test "model toggle only for cgb cartridges" {
+    let d = blank_gb()
+    assert !d.can_toggle_model()
+    d.toggle_model()
+    assert !d.is_cgb()
+    let rom: Vec<u8> = []
+    let i = 0u64
+    while i < 0x8000u64 { rom.push(0u8); i += 1u64 }
+    rom[0x143u64] = 0x80u8
+    let g = Gb.from_rom(rom)
+    assert g.can_toggle_model()
+    assert g.is_cgb()
+    g.toggle_model()
+    assert !g.is_cgb()
+    assert g.cart_cgb
+    g.toggle_model()
+    assert g.is_cgb()
+}
 
 test "cgb header detection and boot registers" {
     let g = blank_cgb()
@@ -833,6 +981,7 @@ test "timer div tac and reload writes" {
     let g = blank_gb()
     g.apu_on = false
     g.write8(0xFF40u16, 0x00u8) // LCD off
+    g.write8(0xFF04u16, 0x00u8) // start DIV from a known phase
     g.write8(0xFF07u16, 0x05u8) // enable, 16-dot clock (bit 3)
     g.write8(0xFF06u16, 0x40u8)
     g.write8(0xFF05u16, 0x10u8)
@@ -848,12 +997,91 @@ test "timer div tac and reload writes" {
     g.write8(0xFF07u16, 0x05u8)
     g.write8(0xFF04u16, 0x00u8)
     g.write8(0xFF05u16, 0xFFu8)
-    g.run_dots(16u32) // overflow: TIMA reads 0 while the reload is pending
+    g.run_dots(16u32) // overflow: TIMA reads 0 for 4 dots
     assert g.read8(0xFF05u16) == 0x00u8
+    assert (g.if_reg & 0x04u8) != 0u8
     g.write8(0xFF06u16, 0x77u8) // TMA write during reload updates TIMA
+    assert g.read8(0xFF05u16) == 0x00u8
+    g.run_dots(4u32) // reload finished, TIMA is visible again
     assert g.read8(0xFF05u16) == 0x77u8
-    g.run_dots(4u32)
-    assert g.read8(0xFF05u16) == 0x77u8
+}
+
+test "oam bug idu write corruption dmg" {
+    let g = blank_gb()
+    g.apu_on = false
+    let i = 0u64
+    while i < 160u64 {
+        g.oam[i] = i.to_u8()
+        i += 1u64
+    }
+    // LD DE,$FE00; INC DE. The IDU cycle lands 20 dots into the visible line
+    // (mode 2, scan row 5 = offset 40).
+    g.rom[0x100u64] = 0x11u8
+    g.rom[0x101u64] = 0x00u8
+    g.rom[0x102u64] = 0xFEu8
+    g.rom[0x103u64] = 0x13u8
+    let _ = g.step_instruction()
+    let _ = g.step_instruction()
+    let a = 0x2928u16
+    let b = 0x2120u16
+    let c = 0x2524u16
+    let exp = ((a ^ c) & (b ^ c)) ^ c
+    assert g.oam[40u64] == (exp & 0xFFu16).to_u8()
+    assert g.oam[41u64] == (exp >> 8u16).to_u8()
+    assert g.oam[42u64] == 34u8
+    assert g.oam[47u64] == 39u8
+    assert g.cpu.e == 0x01u8
+}
+
+test "oam bug read corruption dmg" {
+    let g = blank_gb()
+    g.apu_on = false
+    let i = 0u64
+    while i < 160u64 {
+        g.oam[i] = i.to_u8()
+        i += 1u64
+    }
+    // LD HL,$FE00; LD A,(HL). The read lands at dot 20 on scan row 5.
+    g.rom[0x100u64] = 0x21u8
+    g.rom[0x101u64] = 0x00u8
+    g.rom[0x102u64] = 0xFEu8
+    g.rom[0x103u64] = 0x7Eu8
+    let _ = g.step_instruction()
+    let _ = g.step_instruction()
+    let a = 0x2928u16
+    let b = 0x2120u16
+    let c = 0x2524u16
+    let exp = b | (a & c)
+    assert g.cpu.a == 0xFFu8
+    assert g.oam[32u64] == (exp & 0xFFu16).to_u8()
+    assert g.oam[33u64] == (exp >> 8u16).to_u8()
+    assert g.oam[40u64] == (exp & 0xFFu16).to_u8()
+    assert g.oam[41u64] == (exp >> 8u16).to_u8()
+    assert g.oam[42u64] == 34u8
+    assert g.oam[47u64] == 39u8
+}
+
+test "oam bug disabled on cgb" {
+    let g = blank_cgb()
+    g.apu_on = false
+    let i = 0u64
+    while i < 160u64 {
+        g.oam[i] = i.to_u8()
+        i += 1u8.to_u64()
+    }
+    g.rom[0x100u64] = 0x11u8
+    g.rom[0x101u64] = 0x00u8
+    g.rom[0x102u64] = 0xFEu8
+    g.rom[0x103u64] = 0x13u8
+    let _ = g.step_instruction()
+    let _ = g.step_instruction()
+    let ok = true
+    i = 0u64
+    while i < 160u64 {
+        if g.oam[i] != i.to_u8() { ok = false }
+        i += 1u64
+    }
+    assert ok
 }
 
 test "rtc offline seconds and halt" {

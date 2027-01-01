@@ -162,6 +162,134 @@ pub fn gb_invalidate(handle: u64) -> bool {
     true
 }
 
+/// True when the loaded cartridge header supports CGB mode.
+@export("gb_can_toggle_model")
+pub fn gb_can_toggle_model(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.model.has_rom { return false }
+    s.model.gb.can_toggle_model()
+}
+
+/// Toggle CGB-compatible cartridges between DMG and CGB mode (resets the core).
+@export("gb_toggle_model")
+pub fn gb_toggle_model(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.model.has_rom { return false }
+    s.model.gb.toggle_model()
+    s.model.running = true
+    s.model.acc_dots = 0.0
+    s.model.last_ms = -1.0
+    s.model.drawn_frame = s.model.gb.frame_count
+    true
+}
+
+/// Enable or disable the local link cable in the core.
+@export("gb_set_link")
+pub fn gb_set_link(handle: u64, on: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.set_link(on)
+    true
+}
+
+/// Serial link cable switch shown in the UI.
+@export("gb_link_on")
+pub fn gb_link_on(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.link_on
+}
+
+/// 0 = idle, 1 = waiting as slave, 2 = waiting as master.
+@export("gb_link_pending")
+pub fn gb_link_pending(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.link_pending_state().to_u32()
+}
+
+@export("gb_link_out")
+pub fn gb_link_out(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.link_out_byte().to_u32()
+}
+
+@export("gb_link_deliver")
+pub fn gb_link_deliver(handle: u64, byte: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.link_deliver(byte.to_u8())
+}
+
+@export("gb_state_slot")
+pub fn gb_state_slot(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 1u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.state_slot.to_u32()
+}
+
+@export("gb_set_state_slot")
+pub fn gb_set_state_slot(handle: u64, slot: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if slot < 1u32 || slot > 4u32 { return false }
+    s.model.state_slot = slot.to_u8()
+    ui.Scene.invalidate(mut s.surface.win)
+    true
+}
+
+/// Returns true once after EXPORT STATE was pressed in the UI.
+@export("gb_take_export_state_request")
+pub fn gb_take_export_state_request(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let req = s.model.export_state_request > 0u32
+    if req { s.model.export_state_request = 0u32 }
+    req
+}
+
+@export("gb_take_import_state_request")
+pub fn gb_take_import_state_request(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let req = s.model.import_state_request > 0u32
+    if req { s.model.import_state_request = 0u32 }
+    req
+}
+
+/// Returns true once after FULLSCREEN was pressed in the UI.
+@export("gb_take_fullscreen_request")
+pub fn gb_take_fullscreen_request(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let req = s.model.fullscreen_request > 0u32
+    if req { s.model.fullscreen_request = 0u32 }
+    req
+}
+
+/// Returns true once after REMAP was pressed in the UI.
+@export("gb_take_remap_request")
+pub fn gb_take_remap_request(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let req = s.model.remap_request > 0u32
+    if req { s.model.remap_request = 0u32 }
+    req
+}
+
+/// Returns true once after UPDATE APP was pressed in the UI.
+@export("gb_take_update_request")
+pub fn gb_take_update_request(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let req = s.model.update_request > 0u32
+    if req { s.model.update_request = 0u32 }
+    req
+}
+
 /// Returns true once after the UI's Load ROM button was pressed.
 @export("gb_take_load_request")
 pub fn gb_take_load_request(handle: u64) -> bool {
@@ -224,6 +352,15 @@ pub fn gb_step_render(handle: u64, now_ms: f64, buttons: u8, mut out: [u8]) -> u
         y += 1u32
     }
     flags
+}
+
+/// Drop queued PCM samples (called when audio playback starts).
+@export("gb_audio_clear")
+pub fn gb_audio_clear(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.gb.audio_clear()
+    true
 }
 
 /// Copy buffered stereo i16 audio samples to the host. Returns the i16 count.

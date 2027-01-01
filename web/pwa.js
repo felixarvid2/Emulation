@@ -14,3 +14,20 @@
     }
   })
 })()
+
+// Clear caches and service workers, then reload to pick up a fresh build.
+window.bloodboyRefreshCache = async function () {
+  try {
+    if ('serviceWorker' in navigator) {
+      var regs = await navigator.serviceWorker.getRegistrations()
+      for (var i = 0; i < regs.length; i++) {
+        try { await regs[i].unregister() } catch (e) {}
+      }
+    }
+    if ('caches' in window) {
+      var keys = await caches.keys()
+      await Promise.all(keys.map(function (k) { return caches.delete(k) }))
+    }
+  } catch (e) {}
+  location.reload()
+}
