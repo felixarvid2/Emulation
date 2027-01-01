@@ -45,3 +45,31 @@ jobs:
         run: blood check
       - name: Unit tests
         run: blood test --engine vm
+
+  oam_bug:
+    name: Blargg oam_bug (DMG)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Blood 0.0.29
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
+        with:
+          version: '0.0.29'
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+      - name: Fetch packages
+        run: blood pkg fetch
+      - name: Build CLI
+        run: blood build bloodboy.cli.main -o /tmp/bloodboy-cli
+      - name: Download oam_bug ROM
+        run: curl -fsSL -o /tmp/oam_bug.gb https://raw.githubusercontent.com/retrio/gb-test-roms/master/oam_bug/oam_bug.gb
+      - name: Run oam_bug
+        run: |
+          /tmp/bloodboy-cli --dmg /tmp/oam_bug.gb 2000
+          python3 - <<'PY'
+          d = open('/tmp/oam_bug.gb.sav', 'rb').read()
+          assert len(d) >= 4 and d[:4] == b'\x00\xde\xb0\x61', d[:4]
+          assert all(('%02d:ok' % i).encode() in d for i in range(1, 9)), d[4:220]
+          print('oam_bug: 01:ok .. 08:ok, Passed')
+          PY
