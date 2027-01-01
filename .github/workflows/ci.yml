@@ -46,6 +46,77 @@ jobs:
       - name: Unit tests
         run: blood test --engine vm
 
+  wasm:
+    name: WASM build matches web/surface.wasm
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Blood 0.0.29
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
+        with:
+          version: '0.0.29'
+      - name: Install LLVM 19
+        run: |
+          if ! command -v clang-19 >/dev/null 2>&1 || ! (command -v wasm-ld-19 >/dev/null 2>&1 || [ -x /usr/lib/llvm-19/bin/wasm-ld ]); then
+            sudo apt-get update
+            sudo apt-get install -y clang-19 lld-19 || {
+              curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+              echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm19.list
+              sudo apt-get update
+              sudo apt-get install -y clang-19 lld-19
+            }
+          fi
+          CC="$(command -v clang-19 || true)"
+          if [ -z "$CC" ]; then CC=/usr/lib/llvm-19/bin/clang; fi
+          LD="$(command -v wasm-ld-19 || true)"
+          if [ -z "$LD" ]; then LD=/usr/lib/llvm-19/bin/wasm-ld; fi
+          echo "BLOOD_CC=$CC" >> "$GITHUB_ENV"
+          echo "BLOOD_WASM_LD=$LD" >> "$GITHUB_ENV"
+          "$CC" --version | head -n 1
+          "$LD" --version | head -n 1
+      - name: Fetch packages
+        run: blood pkg fetch
+      - name: Build wasm
+        run: blood build bloodboy.app --cdylib --target wasm32-unknown-unknown -o /tmp/surface.wasm
+      - name: Compare with web/surface.wasm
+        run: |
+          if ! cmp -s /tmp/surface.wasm web/surface.wasm; then
+            echo "web/surface.wasm is out of date. Rebuild it with:"
+            echo "  blood build bloodboy.app --cdylib --target wasm32-unknown-unknown -o web/surface.wasm"
+            ls -l /tmp/surface.wasm web/surface.wasm
+            exit 1
+          fi
+          echo "web/surface.wasm matches the current source."
+
+  rom_tests:
+    name: Mooneye and Blargg dmg_sound
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Blood 0.0.29
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
+        with:
+          version: '0.0.29'
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+      - name: Fetch packages
+        run: blood pkg fetch
+      - name: Build CLI
+        run: blood build bloodboy.cli.main -o /tmp/bloodboy-cli
+      - name: Download test ROMs
+        run: |
+          mkdir -p /tmp/mooneye /tmp/gb-test-roms
+          curl -fsSL -o /tmp/mooneye.tar.xz https://github.com/Gekkio/mooneye-test-suite/releases/download/mts-20240926-1737-443f6e1/mts-20240926-1737-443f6e1.tar.xz
+          tar -xJf /tmp/mooneye.tar.xz -C /tmp/mooneye
+          curl -fsSL -o /tmp/gb-test-roms.tar.gz https://github.com/retrio/gb-test-roms/archive/refs/heads/master.tar.gz
+          tar -xzf /tmp/gb-test-roms.tar.gz -C /tmp/gb-test-roms --strip-components=1
+      - name: Mooneye acceptance tests
+        run: python3 scripts/run-mooneye.py --cli /tmp/bloodboy-cli --rom-dir /tmp/mooneye
+      - name: Blargg dmg_sound
+        run: python3 scripts/run-dmg-sound.py --cli /tmp/bloodboy-cli --rom-dir /tmp/gb-test-roms/dmg_sound
+
   oam_bug:
     name: Blargg oam_bug (DMG)
     runs-on: ubuntu-latest
