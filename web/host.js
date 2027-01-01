@@ -944,6 +944,16 @@ export async function start(opts = {}) {
   let startupLoss = null
   let runtimeReady = false
   const onDeviceLost = err => {
+    // A browser can expose WebGPU but lose the device right away (for example
+    // a GPU process crash in a VM). Reload once with Canvas 2D instead.
+    let already = false
+    try { already = sessionStorage.getItem('bloodboy:canvas2d') === '1' } catch {}
+    if (!already && /device lost/i.test(String(err?.message ?? err))) {
+      try { sessionStorage.setItem('bloodboy:canvas2d', '1') } catch {}
+      startupLoss ??= err
+      if (runtimeReady) location.reload()
+      return
+    }
     if (!runtimeReady) {
       startupLoss ??= err
       return
@@ -1406,6 +1416,7 @@ export async function start(opts = {}) {
 }
 
 function fail(err) {
+  console.error('BLOODBOY host failed:', err)
   setText('status', 'Preview unavailable')
   const errEl = el('error')
   if (errEl) {

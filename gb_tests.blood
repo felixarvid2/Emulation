@@ -52,6 +52,23 @@ fn Gb.poke(mut g: Gb, addr: u16, val: u8) {
     if addr < 0x8000u16 { g.rom[addr.to_u64()] = val } else { g.write8(addr, val) }
 }
 
+fn sgb_send_packet(mut g: Gb, pkt: [u8]) {
+    g.write8(0xFF00u16, 0x00u8)
+    g.write8(0xFF00u16, 0x30u8)
+    let i = 0u64
+    while i < 128u64 {
+        let pi = i / 8u64
+        let b = if pi < pkt.len() { pkt[pi] } else { 0u8 }
+        let bit = (b >> (i % 8u64).to_u8()) & 1u8
+        g.write8(0xFF00u16, if bit == 1u8 { 0x10u8 } else { 0x20u8 })
+        g.write8(0xFF00u16, 0x30u8)
+        i += 1u64
+    }
+    // Stop bit is always 0.
+    g.write8(0xFF00u16, 0x20u8)
+    g.write8(0xFF00u16, 0x30u8)
+}
+
 fn run_prog(code: [u8], steps: u32) -> Gb {
     let g = blank_gb()
     let i = 0u64
@@ -685,6 +702,86 @@ test "model boot values for dmg0 mgb sgb and sgb2" {
     assert sgb.sys_counter != 0xD85Cu64
 }
 
+test "model cycle covers dmg family and cgb carts" {
+    let d = blank_gb()
+    assert d.model_id() == 0u8
+    d.cycle_model()
+    assert d.hw_model() == Model.Dmg0
+    assert d.model_id() == 1u8
+    d.cycle_model()
+    assert d.hw_model() == Model.Mgb
+    d.cycle_model()
+    assert d.hw_model() == Model.Sgb
+    d.cycle_model()
+    assert d.hw_model() == Model.Sgb2
+    d.cycle_model()
+    assert d.hw_model() == Model.Dmg
+    assert d.model_id() == 0u8
+    let c = blank_cgb()
+    assert c.model_id() == 5u8
+    c.cycle_model()
+    assert c.hw_model() == Model.Dmg
+    assert !c.is_cgb()
+    c.cycle_model()
+    assert c.hw_model() == Model.Dmg0
+    assert !c.is_cgb()
+    c.set_model(Model.Sgb2)
+    c.cycle_model()
+    assert c.hw_model() == Model.Cgb
+    assert c.model_id() == 5u8
+    assert c.is_cgb()
+}
+
+test "sgb host handles palettes attributes and mlt_req" {
+    let rom: Vec<u8> = []
+    let i = 0u64
+    while i < 0x8000u64 { rom.push(0u8); i += 1u64 }
+    rom[0x146u64] = 0x03u8
+    rom[0x14Bu64] = 0x33u8
+    let g = Gb.from_rom(rom)
+    assert g.cart_sgb
+    assert g.hw_model() == Model.Sgb
+    // PAL01: shared color 0 red, palette 0 color 1 green, palette 1 color 1 blue.
+    sgb_send_packet(mut g, [0x01u8, 0x1Fu8, 0x00u8, 0xE0u8, 0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x7Cu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8])
+    assert g.sgb_palette_active()
+    assert g.sgb_pal[0u64] == 0x001Fu16
+    assert g.sgb_pal[1u64] == 0x03E0u16
+    assert g.sgb_pal[4u64] == 0x001Fu16
+    assert g.sgb_pal[5u64] == 0x7C00u16
+    g.fb[0u64] = 1u8
+    assert g.sgb_pixel(0u32, 0u32) == 0x00FF00u32
+    // ATTR_DIV left/right split at x=10: left palette 0, line 2, right palette 1.
+    sgb_send_packet(mut g, [0x31u8, 0x21u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    assert g.sgb_attr[9u64] == 0u8
+    assert g.sgb_attr[10u64] == 2u8
+    assert g.sgb_attr[11u64] == 1u8
+    // ATTR_LIN: horizontal line 0 uses palette 3.
+    sgb_send_packet(mut g, [0x29u8, 0x01u8, 0xE0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    assert g.sgb_attr[0u64] == 3u8
+    assert g.sgb_attr[19u64] == 3u8
+    assert g.sgb_attr[20u64] == 0u8
+    // ATTR_CHR: two characters at (0,0), palettes 1 then 2.
+    sgb_send_packet(mut g, [0x39u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x00u8, 0x60u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    assert g.sgb_attr[0u64] == 1u8
+    assert g.sgb_attr[1u64] == 2u8
+    // MLT_REQ two players: JOYP with both lines high reports player 2 after P15 rises.
+    sgb_send_packet(mut g, [0x89u8, 0x01u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    assert g.sgb_player_count() == 2u8
+    assert g.sgb_active_player() == 0u8
+    g.write8(0xFF00u16, 0x10u8)
+    g.write8(0xFF00u16, 0x30u8)
+    assert g.sgb_active_player() == 1u8
+    assert g.read8(0xFF00u16) == 0xFEu8
+    // MASK_EN white blanks the rendered line and mode 0 restores drawing.
+    sgb_send_packet(mut g, [0xB9u8, 0x02u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    assert g.sgb_mask_mode() == 2u8
+    g.write8(0xFF40u16, 0x00u8)
+    g.render_scanline(0u8)
+    assert g.fb[0u64] == 0u8
+    sgb_send_packet(mut g, [0xB9u8, 0x00u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    assert g.sgb_mask_mode() == 0u8
+}
+
 test "cgb header detection and boot registers" {
     let g = blank_cgb()
     assert g.is_cgb()
@@ -706,6 +803,64 @@ test "cgb header detection and boot registers" {
     rom[0x143u64] = 0x80u8
     let g2 = Gb.from_rom(rom)
     assert g2.is_cgb()
+}
+
+test "cgb infrared port serial fast clock and boot rom" {
+    let g = blank_cgb()
+    // SC bit 1 is readable in CGB mode and stays set until written.
+    g.write8(0xFF02u16, 0x83u8)
+    assert (g.read8(0xFF02u16) & 0x02u8) == 0x02u8
+    assert (g.read8(0xFF02u16) & 0x7Cu8) == 0x7Cu8
+    g.write8(0xFF02u16, 0x81u8)
+    assert (g.read8(0xFF02u16) & 0x02u8) == 0u8
+    // Fast clock shifts one bit every 16 clocks instead of 512.
+    g.write8(0xFF01u16, 0xA5u8)
+    g.write8(0xFF02u16, 0x83u8)
+    g.run_dots(11u32)
+    assert g.serial_bits == 0u8
+    g.run_dots(2u32)
+    assert g.serial_bits == 1u8
+    // Normal clock still waits for counter bit 7 (once every 512 clocks).
+    g.write8(0xFF02u16, 0x00u8)
+    g.write8(0xFF02u16, 0x81u8)
+    assert g.serial_bits == 0u8
+    g.sys_counter = 507u64
+    g.run_dots(1u32)
+    assert g.serial_bits == 1u8
+    // RP: read enable, emitting and receiving bits.
+    assert g.read8(0xFF56u16) == 0x3Eu8
+    g.write8(0xFF56u16, 0x01u8)
+    assert g.read8(0xFF56u16) == 0x3Fu8
+    g.write8(0xFF56u16, 0xC0u8)
+    assert g.read8(0xFF56u16) == 0xFEu8
+    g.write8(0xFF56u16, 0xC1u8)
+    assert g.read8(0xFF56u16) == 0xFDu8
+    let dmg = blank_gb()
+    assert dmg.read8(0xFF56u16) == 0xFFu8
+    dmg.write8(0xFF56u16, 0xC1u8)
+    assert dmg.read8(0xFF56u16) == 0xFFu8
+    // Optional boot ROM: mapped at power-on and unmapped by FF50.
+    let boot: Vec<u8> = []
+    let i = 0u64
+    while i < 256u64 { boot.push(0u8); i += 1u64 }
+    boot[0u64] = 0x3Eu8
+    boot[1u64] = 0x01u8
+    let d2 = blank_gb()
+    assert !d2.boot_rom_active()
+    assert d2.load_boot_rom(boot)
+    assert d2.boot_rom_active()
+    assert d2.cpu.pc == 0x0000u16
+    assert !d2.lcd_on
+    assert d2.read8(0x0000u16) == 0x3Eu8
+    assert d2.read8(0x0100u16) == 0x00u8
+    d2.write8(0xFF50u16, 0x01u8)
+    assert !d2.boot_rom_active()
+    assert d2.read8(0xFF50u16) == 0xFFu8
+    d2.reset()
+    assert d2.boot_rom_active()
+    assert d2.cpu.pc == 0x0000u16
+    // Short boot data is rejected.
+    assert !d2.load_boot_rom([0x00u8, 0x01u8])
 }
 
 test "cgb vram and wram banking" {
@@ -981,7 +1136,12 @@ test "save state round trip restores core" {
     assert g.read8(0xC000u16) == 3u8
     let pc0 = g.reg_pc()
     let snap = g.snapshot_state()
-    assert snap.len() > 49000u64
+    // v0x03: compressed, much smaller than the uncompressed 49 KB body.
+    assert snap[0u64] == 0x42u8
+    assert snap[3u64] == 0x03u8
+    assert snap[4u64] == 1u8
+    assert snap.len() < 12000u64
+    assert snap.len() > 100u64
     let _ = g.step_instruction()
     let _ = g.step_instruction()
     let _ = g.step_instruction()
@@ -1001,6 +1161,94 @@ test "save state round trip restores core" {
     assert !g2.restore_state([0x00u8, 0x01u8])
     let cut = snap[0u64..100u64]
     assert !g2.restore_state(cut)
+    // Model and SGB host state survive a save state.
+    let sgb = Gb.from_rom({
+        let rom: Vec<u8> = []
+        let i = 0u64
+        while i < 0x8000u64 { rom.push(0u8); i += 1u64 }
+        rom[0x146u64] = 0x03u8
+        rom[0x14Bu64] = 0x33u8
+        rom
+    })
+    sgb_send_packet(mut sgb, [0x01u8, 0x1Fu8, 0x00u8, 0xE0u8, 0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x7Cu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8])
+    sgb_send_packet(mut sgb, [0x89u8, 0x01u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    let ssnap = sgb.snapshot_state()
+    assert ssnap.len() < 12000u64
+    let sgb2 = blank_gb()
+    assert sgb2.restore_state(ssnap)
+    assert sgb2.hw_model() == Model.Sgb
+    assert sgb2.cart_sgb
+    assert sgb2.sgb_palette_active()
+    assert sgb2.sgb_pal[1u64] == 0x03E0u16
+    assert sgb2.sgb_player_count() == 2u8
+    sgb2.set_model(Model.Mgb)
+    assert sgb2.restore_state(ssnap)
+    assert sgb2.hw_model() == Model.Sgb
+}
+
+test "state rle round trip and invalid streams" {
+    let a: Vec<u8> = []
+    let i = 0u64
+    while i < 1000u64 { a.push(0u8); i += 1u64 }
+    let k = 0u64
+    while k < 300u64 { a.push((k % 3u64).to_u8()); k += 1u64 }
+    a.push(7u8)
+    a.push(7u8)
+    a.push(7u8)
+    a.push(7u8)
+    a.push(1u8)
+    a.push(2u8)
+    let c = state_rle_compress(a)
+    assert c.len() < 450u64
+    let d = state_rle_decompress(c, 0u64, a.len())
+    assert d.len() == a.len()
+    let n = 0u64
+    while n < a.len() {
+        assert d[n] == a[n]
+        n += 1u64
+    }
+    // A stream that ends early or is cut off does not complete the output.
+    assert state_rle_decompress(c, 0u64, a.len() + 5u64).len() != a.len() + 5u64
+    assert state_rle_decompress([0x80u8], 0u64, 10u64).len() == 0u64
+    assert state_rle_decompress([0x02u8, 0x11u8], 0u64, 3u64).len() == 0u64
+}
+
+test "state v2 snapshots still load" {
+    let g = run_prog([0x3Eu8, 0x00u8, 0x3Cu8, 0xEAu8, 0x00u8, 0xC0u8, 0x18u8, 0xFAu8], 10u32)
+    assert g.cpu.a == 3u8
+    let snap = g.snapshot_state()
+    let raw_len = rd32(snap, 5u64).to_u64()
+    let body = state_rle_decompress(snap, 9u64, raw_len)
+    assert body.len() == raw_len
+    // v0x03 appends 535 bytes (model, SGB state, IR, boot flag) to the v0x02 body.
+    let old_len = body.len() - 535u64
+    let v2: Vec<u8> = [0x42u8, 0x42u8, 0x53u8, 0x02u8]
+    let i = 0u64
+    while i < old_len { v2.push(body[i]); i += 1u64 }
+    let g2 = blank_gb()
+    assert g2.restore_state(v2)
+    assert g2.cpu.a == 3u8
+    assert g2.read8(0xC000u16) == 3u8
+    // Same check for a cartridge with battery-backed RAM.
+    let rom: Vec<u8> = []
+    let r = 0u64
+    while r < 0x8000u64 { rom.push(0u8); r += 1u64 }
+    rom[0x147u64] = 0x03u8
+    rom[0x149u64] = 0x02u8
+    let gr = Gb.from_rom(rom)
+    gr.cpu.a = 7u8
+    let rsnap = gr.snapshot_state()
+    let rlen = rd32(rsnap, 5u64).to_u64()
+    let rbody = state_rle_decompress(rsnap, 9u64, rlen)
+    let v2r: Vec<u8> = [0x42u8, 0x42u8, 0x53u8, 0x02u8]
+    let j = 0u64
+    while j < rbody.len() - 535u64 { v2r.push(rbody[j]); j += 1u64 }
+    let g3 = blank_gb()
+    assert g3.restore_state(v2r)
+    assert g3.cpu.a == 7u8
+    assert g3.save_size() == 0x2000u64
+    v2r.push(0u8)
+    assert !g3.restore_state(v2r)
 }
 
 test "oam dma delayed copy and access lock" {

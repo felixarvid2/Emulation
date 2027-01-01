@@ -1,6 +1,6 @@
 // BLOODBOY service worker: precache the static app shell and play offline.
 // Bump CACHE_VERSION whenever the cached files change in a release.
-const CACHE_VERSION = 'bloodboy-v7'
+const CACHE_VERSION = 'bloodboy-v9'
 const CACHE_PREFIX = 'bloodboy-'
 
 // Everything the page needs to boot and play the bundled default ROMs.
@@ -17,6 +17,7 @@ const PRECACHE = [
   './editor.js',
   './trap.js',
   './audio-worklet.js',
+  './ui.wgsl',
   './surface.wasm',
   './icons/icon-192.png',
   './icons/icon-512.png',

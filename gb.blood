@@ -55,7 +55,24 @@ pub struct Gb {
     pub title: str = ""
     pub cgb: bool = false
     pub cart_cgb: bool = false
+    pub cart_sgb: bool = false
     pub model: Model = .Dmg
+
+    // ---- Super Game Boy (ICD2 packet host) ----
+    sgb_select: u8 = 0x30u8
+    sgb_armed: bool = false
+    sgb_bits: u16 = 0u16
+    sgb_pkt: [u8; 16] = [0u8; 16]
+    sgb_buf: [u8; 112] = [0u8; 112]
+    sgb_buf_len: u8 = 0u8
+    sgb_cmd: u8 = 0u8
+    sgb_need: u8 = 0u8
+    sgb_players: u8 = 1u8
+    sgb_player: u8 = 0u8
+    sgb_pal: [u16; 16] = [0u16; 16]
+    sgb_attr: [u8; 360] = [0u8; 360]
+    sgb_colors: bool = false
+    sgb_mask: u8 = 0u8
 
     // ---- memory ----
     vram: [u8; 16384] = [0u8; 16384]
@@ -170,6 +187,9 @@ pub struct Gb {
 
     // ---- CGB system registers ----
     pub double_speed: bool = false
+    ir_reg: u8 = 0u8
+    boot_rom: Vec<u8> = []
+    boot_enabled: bool = false
     key1_armed: bool = false
     vram_bank: u8 = 0u8
     wram_bank: u8 = 1u8
@@ -256,7 +276,8 @@ fn Gb.init_header(mut g: Gb) {
     let cgb_flag = g.rom[0x143u64]
     g.cgb = cgb_flag == 0x80u8 || cgb_flag == 0xC0u8
     g.cart_cgb = g.cgb
-    g.model = if g.cgb { .Cgb } else { .Dmg }
+    g.cart_sgb = !g.cgb && g.rom[0x146u64] == 0x03u8 && g.rom[0x14Bu64] == 0x33u8
+    g.model = if g.cgb { .Cgb } else if g.cart_sgb { .Sgb } else { .Dmg }
     let ctype = g.rom[0x147u64]
     g.mbc = match ctype {
         0x01u8 | 0x02u8 | 0x03u8 => .Mbc1
@@ -392,6 +413,22 @@ fn Gb.reset_regs(mut g: Gb) {
     g.if_reg = 0x01u8
     g.ie_reg = 0u8
     g.joyp_select = if model == .Sgb || model == .Sgb2 { 0x30u8 } else { 0x00u8 }
+    g.sgb_select = 0x30u8
+    g.sgb_armed = false
+    g.sgb_bits = 0u16
+    g.sgb_buf_len = 0u8
+    g.sgb_cmd = 0u8
+    g.sgb_need = 0u8
+    g.sgb_players = 1u8
+    g.sgb_player = 0u8
+    g.sgb_colors = false
+    g.sgb_mask = 0u8
+    let sj = 0u64
+    while sj < 16u64 { g.sgb_pkt[sj] = 0u8; g.sgb_pal[sj] = 0u16; sj += 1u64 }
+    sj = 0u64
+    while sj < 112u64 { g.sgb_buf[sj] = 0u8; sj += 1u64 }
+    sj = 0u64
+    while sj < 360u64 { g.sgb_attr[sj] = 0u8; sj += 1u64 }
     g.buttons = 0u8
     g.serial_data = 0u8
     g.serial_ctrl = 0u8
@@ -463,6 +500,20 @@ fn Gb.reset_regs(mut g: Gb) {
         let ly = ((total / 456u32) % 154u32).to_u8()
         g.boot_raster(ly, (total % 456u32).to_u16())
     }
+    // With a boot ROM loaded the console starts at 0x0000 with the LCD off.
+    g.ir_reg = 0u8
+    g.boot_enabled = g.boot_rom.len() >= 0x100u64
+    if g.boot_enabled {
+        g.cpu = Cpu { a: 0u8, f: 0u8, b: 0u8, c: 0u8, d: 0u8, e: 0u8, h: 0u8, l: 0u8, sp: 0xFFFEu16, pc: 0x0000u16, ime: false, ime_delay: 0u8, halted: false, halt_bug: false }
+        g.sys_counter = 0u64
+        g.lcdc = 0x00u8
+        g.lcd_on = false
+        g.ppu_mode = 0u8
+        g.stat_mode = 0u8
+        g.ppu_dots = 0u16
+        g.stat_lyc = false
+        g.frame_ready = false
+    }
 }
 
 /// Switch a CGB-flagged cartridge to DMG mode (for DMG-only test ROMs).
@@ -484,9 +535,55 @@ pub fn Gb.toggle_model(mut g: Gb) {
     g.reset()
 }
 
+/// Load an optional boot ROM (DMG: 256 bytes, CGB: up to 2304 bytes) and reset
+/// into it. The boot ROM stays mapped until it writes 1 to FF50.
+pub fn Gb.load_boot_rom(mut g: Gb, data: [u8]) -> bool {
+    if data.len() < 0x100u64 { return false }
+    let cap: u64 = if g.model == Model.Cgb { 0x900u64 } else { 0x100u64 }
+    let n: u64 = if data.len() < cap { data.len() } else { cap }
+    g.boot_rom = []
+    let i = 0u64
+    while i < n {
+        g.boot_rom.push(data[i])
+        i += 1u64
+    }
+    g.reset()
+    true
+}
+
+/// True when a boot ROM is loaded and still mapped.
+pub fn Gb.boot_rom_active(g: Gb) -> bool { g.boot_enabled }
+
 /// Select the hardware model and reset to its post-boot state.
 pub fn Gb.set_model(mut g: Gb, model: Model) {
     g.model = model
+    g.reset()
+}
+
+/// Numeric id of the current model: 0 DMG, 1 DMG0, 2 MGB, 3 SGB, 4 SGB2, 5 CGB.
+pub fn Gb.model_id(g: Gb) -> u8 {
+    match g.model {
+        .Dmg => 0u8
+        .Dmg0 => 1u8
+        .Mgb => 2u8
+        .Sgb => 3u8
+        .Sgb2 => 4u8
+        .Cgb => 5u8
+    }
+}
+
+/// Next model in the UI cycle: DMG, DMG0, MGB, SGB, SGB2, then CGB when the
+/// cartridge supports CGB; the cycle then starts again at DMG.
+pub fn Gb.cycle_model(mut g: Gb) {
+    let next = match g.model {
+        Model.Dmg => Model.Dmg0
+        Model.Dmg0 => Model.Mgb
+        Model.Mgb => Model.Sgb
+        Model.Sgb => Model.Sgb2
+        Model.Sgb2 => if g.cart_cgb { Model.Cgb } else { Model.Dmg }
+        Model.Cgb => Model.Dmg
+    }
+    g.model = next
     g.reset()
 }
 
@@ -758,6 +855,10 @@ fn Gb.oam_bug_access(mut g: Gb, addr: u16, is_read: bool) {
 @overflow(wrap)
 pub fn Gb.read8(g: Gb, addr: u16) -> u8 {
     let a = addr.to_u32()
+    if g.boot_enabled {
+        if a < 0x100u32 && a < g.boot_rom.len().to_u32() { return g.boot_rom[a.to_u64()] }
+        if g.cgb && a >= 0x200u32 && a < 0x900u32 && a < g.boot_rom.len().to_u32() { return g.boot_rom[a.to_u64()] }
+    }
     if a < 0x4000u32 {
         let bank = g.rom_bank_zero()
         return g.rom_byte(bank.to_u64() * 0x4000u64 + a.to_u64())
@@ -991,8 +1092,249 @@ fn Gb.write_mapper(mut g: Gb, a: u32, val: u8, addr: u16) {
 // I/O registers
 // ===========================================================================
 
+fn Gb.sgb_on(g: Gb) -> bool {
+    g.model == Model.Sgb || g.model == Model.Sgb2
+}
+
+fn Gb.sgb_le16(g: Gb, off: u64) -> u16 {
+    g.sgb_buf[off].to_u16() | (g.sgb_buf[off + 1u64].to_u16() << 8u16)
+}
+
+fn Gb.sgb_clear_packet(mut g: Gb) {
+    g.sgb_bits = 0u16
+    g.sgb_armed = false
+    g.sgb_buf_len = 0u8
+    g.sgb_need = 0u8
+    g.sgb_cmd = 0u8
+    let i = 0u64
+    while i < 16u64 { g.sgb_pkt[i] = 0u8; i += 1u64 }
+}
+
+fn Gb.sgb_finish_packet(mut g: Gb) {
+    if g.sgb_need > 0u8 {
+        let i = 0u64
+        while i < 16u64 {
+            if g.sgb_buf_len < 112u8 {
+                g.sgb_buf[g.sgb_buf_len.to_u64()] = g.sgb_pkt[i]
+                g.sgb_buf_len += 1u8
+            }
+            i += 1u64
+        }
+        g.sgb_need -= 1u8
+        if g.sgb_need == 0u8 { g.sgb_exec() }
+    } else {
+        let hdr = g.sgb_pkt[0]
+        g.sgb_cmd = hdr >> 3u8
+        let len = hdr & 7u8
+        g.sgb_buf_len = 0u8
+        let i = 1u64
+        while i < 16u64 {
+            g.sgb_buf[g.sgb_buf_len.to_u64()] = g.sgb_pkt[i]
+            g.sgb_buf_len += 1u8
+            i += 1u64
+        }
+        if len > 1u8 {
+            g.sgb_need = len - 1u8
+        } else {
+            g.sgb_need = 0u8
+            g.sgb_exec()
+        }
+    }
+    let j = 0u64
+    while j < 16u64 { g.sgb_pkt[j] = 0u8; j += 1u64 }
+    g.sgb_bits = 0u16
+}
+
+fn Gb.sgb_commit_bit(mut g: Gb, one: bool) {
+    if !g.sgb_armed { return }
+    if g.sgb_bits >= 128u16 {
+        let ok = !one
+        g.sgb_bits = 0u16
+        g.sgb_armed = false
+        if ok { g.sgb_finish_packet() }
+        return
+    }
+    let bi = (g.sgb_bits / 8u16).to_u64()
+    let mask: u8 = (1u8 << (g.sgb_bits % 8u16).to_u8())
+    if one { g.sgb_pkt[bi] = g.sgb_pkt[bi] | mask } else { g.sgb_pkt[bi] = g.sgb_pkt[bi] & (mask ^ 0xFFu8) }
+    g.sgb_bits += 1u16
+}
+
+fn Gb.sgb_joyp_write(mut g: Gb, sel: u8) {
+    let old = g.sgb_select
+    g.sgb_select = sel
+    // P15 low to high advances to the next player while multiplayer is on.
+    if (sel & 0x20u8) != 0u8 && (old & 0x20u8) == 0u8 && (g.sgb_players & 1u8) == 0u8 {
+        g.sgb_player = (g.sgb_player + 1u8) & (g.sgb_players - 1u8)
+    }
+    if sel == 0x30u8 {
+        if old == 0x00u8 {
+            g.sgb_armed = true
+        } else if old != 0x30u8 {
+            g.sgb_commit_bit(old == 0x10u8)
+        }
+    } else if sel == 0x00u8 {
+        // Start pulse: drop a packet that was not finished.
+        if g.sgb_armed || g.sgb_bits != 0u16 || g.sgb_buf_len != 0u8 || g.sgb_need != 0u8 {
+            g.sgb_clear_packet()
+        }
+    }
+}
+
+fn Gb.sgb_attr_set(mut g: Gb, x: i32, y: i32, pal: u8) {
+    if x < 0i32 || y < 0i32 || x >= 20i32 || y >= 18i32 { return }
+    g.sgb_attr[(y * 20i32 + x).to_u64()] = pal & 3u8
+}
+
+fn Gb.sgb_set_pal_pair(mut g: Gb, pa: u8, pb: u8) {
+    let c0 = g.sgb_le16(0u64)
+    let ba = pa.to_u64() * 4u64
+    let bb = pb.to_u64() * 4u64
+    g.sgb_pal[ba] = c0
+    g.sgb_pal[bb] = c0
+    let k = 0u64
+    while k < 3u64 {
+        g.sgb_pal[ba + 1u64 + k] = g.sgb_le16(2u64 + k * 2u64)
+        g.sgb_pal[bb + 1u64 + k] = g.sgb_le16(8u64 + k * 2u64)
+        k += 1u64
+    }
+    g.sgb_colors = true
+}
+
+fn Gb.sgb_exec(mut g: Gb) {
+    let cmd = g.sgb_cmd
+    if cmd == 0x00u8 { g.sgb_set_pal_pair(0u8, 1u8) }
+    if cmd == 0x01u8 { g.sgb_set_pal_pair(2u8, 3u8) }
+    if cmd == 0x02u8 { g.sgb_set_pal_pair(0u8, 3u8) }
+    if cmd == 0x03u8 { g.sgb_set_pal_pair(1u8, 2u8) }
+    if cmd == 0x11u8 {
+        // MLT_REQ: bit 0 enables multiplayer, bit 1 selects four players.
+        let val = g.sgb_buf[0]
+        let players: u8 = if (val & 1u8) == 0u8 { 1u8 } else if (val & 2u8) != 0u8 { 4u8 } else { 2u8 }
+        g.sgb_player = g.sgb_player & (players - 1u8)
+        g.sgb_players = players
+    }
+    if cmd == 0x17u8 {
+        g.sgb_mask = g.sgb_buf[0] & 3u8
+    }
+    if cmd == 0x16u8 {
+        if (g.sgb_buf[0] & 0x40u8) != 0u8 { g.sgb_mask = 0u8 }
+    }
+    if cmd == 0x0Au8 {
+        if (g.sgb_buf[8] & 0x40u8) != 0u8 { g.sgb_mask = 0u8 }
+    }
+    if cmd == 0x04u8 {
+        // ATTR_BLK: rectangles with inside, surrounding line and outside palettes.
+        let sets = g.sgb_buf[0].to_u64()
+        let i = 0u64
+        while i < sets {
+            let o = 1u64 + i * 6u64
+            if o + 5u64 >= g.sgb_buf_len.to_u64() { break }
+            let ctrl = g.sgb_buf[o]
+            let pals = g.sgb_buf[o + 1u64]
+            let x1 = g.sgb_buf[o + 2u64].to_i32()
+            let y1 = g.sgb_buf[o + 3u64].to_i32()
+            let x2 = g.sgb_buf[o + 4u64].to_i32()
+            let y2 = g.sgb_buf[o + 5u64].to_i32()
+            let pin = pals & 3u8
+            let psur = (pals >> 2u8) & 3u8
+            let pout = (pals >> 4u8) & 3u8
+            let only = ctrl & 7u8
+            let ps = if only == 1u8 { pin } else if only == 4u8 { pout } else { psur }
+            let y = 0i32
+            while y < 18i32 {
+                let x = 0i32
+                while x < 20i32 {
+                    let inside = x >= x1 && x <= x2 && y >= y1 && y <= y2
+                    if inside {
+                        if (ctrl & 1u8) != 0u8 { g.sgb_attr_set(x, y, pin) }
+                    } else {
+                        let near = x >= x1 - 1i32 && x <= x2 + 1i32 && y >= y1 - 1i32 && y <= y2 + 1i32
+                        if near {
+                            if (ctrl & 2u8) != 0u8 || only == 1u8 || only == 4u8 { g.sgb_attr_set(x, y, ps) }
+                        } else if (ctrl & 4u8) != 0u8 {
+                            g.sgb_attr_set(x, y, pout)
+                        }
+                    }
+                    x += 1i32
+                }
+                y += 1i32
+            }
+            i += 1u64
+        }
+    }
+    if cmd == 0x05u8 {
+        // ATTR_LIN: horizontal or vertical character lines.
+        let sets = g.sgb_buf[0].to_u64()
+        let i = 0u64
+        while i < sets {
+            let o = 1u64 + i
+            if o >= g.sgb_buf_len.to_u64() { break }
+            let b = g.sgb_buf[o]
+            let pal = (b >> 5u8) & 3u8
+            let line = (b & 0x1Fu8).to_i32()
+            if (b & 0x80u8) != 0u8 {
+                let x = 0i32
+                while x < 20i32 { g.sgb_attr_set(x, line, pal); x += 1i32 }
+            } else {
+                let y = 0i32
+                while y < 18i32 { g.sgb_attr_set(line, y, pal); y += 1i32 }
+            }
+            i += 1u64
+        }
+    }
+    if cmd == 0x06u8 {
+        // ATTR_DIV: two halves with a division line.
+        let b = g.sgb_buf[0]
+        let coord = g.sgb_buf[1].to_i32()
+        let below = b & 3u8
+        let above = (b >> 2u8) & 3u8
+        let div = (b >> 4u8) & 3u8
+        let y = 0i32
+        while y < 18i32 {
+            let x = 0i32
+            while x < 20i32 {
+                let v: i32 = if (b & 0x40u8) != 0u8 { y } else { x }
+                let pal = if v < coord { above } else if v == coord { div } else { below }
+                g.sgb_attr_set(x, y, pal)
+                x += 1i32
+            }
+            y += 1i32
+        }
+    }
+    if cmd == 0x07u8 {
+        // ATTR_CHR: individual characters, two palette bits each.
+        let x0 = g.sgb_buf[0].to_i32()
+        let y0 = g.sgb_buf[1].to_i32()
+        let count = g.sgb_buf[2].to_u32() | (g.sgb_buf[3].to_u32() << 8u32)
+        let style = g.sgb_buf[4]
+        let n: u32 = if count > 360u32 { 360u32 } else { count }
+        let i = 0u32
+        while i < n {
+            let bo = 5u64 + (i / 4u32).to_u64()
+            if bo >= g.sgb_buf_len.to_u64() { break }
+            let shift: u8 = (6u32 - 2u32 * (i % 4u32)).to_u8()
+            let pal = (g.sgb_buf[bo] >> shift) & 3u8
+            let x: i32 = 0i32
+            let y: i32 = 0i32
+            if style == 0u8 {
+                x = (x0 + i.to_i32()) % 20i32
+                y = (y0 + (x0 + i.to_i32()) / 20i32) % 18i32
+            } else {
+                y = (y0 + i.to_i32()) % 18i32
+                x = (x0 + (y0 + i.to_i32()) / 18i32) % 20i32
+            }
+            g.sgb_attr_set(x, y, pal)
+            i += 1u32
+        }
+    }
+}
+
 @overflow(wrap)
 fn Gb.read_joyp(g: Gb) -> u8 {
+    if g.sgb_on() && g.sgb_players > 1u8 && (g.joyp_select & 0x30u8) == 0x30u8 {
+        return 0xC0u8 | 0x30u8 | (0x0Fu8 - g.sgb_player)
+    }
     let v = 0xC0u8 | (g.joyp_select & 0x30u8) | 0x0Fu8
     if (g.joyp_select & 0x10u8) == 0u8 {
         let pressed = g.buttons & 0x0Fu8
@@ -1022,7 +1364,10 @@ fn Gb.apu_mask(a: u32) -> u8 {
 fn Gb.read_io(g: Gb, a: u32) -> u8 {
     if a == 0xFF00u32 { return g.read_joyp() }
     if a == 0xFF01u32 { return g.serial_data }
-    if a == 0xFF02u32 { return g.serial_ctrl | 0x7Eu8 }
+    if a == 0xFF02u32 {
+        if g.cgb { return g.serial_ctrl | 0x7Cu8 }
+        return g.serial_ctrl | 0x7Eu8
+    }
     if a == 0xFF04u32 { return ((g.sys_counter >> 8u64) & 0xFFu64).to_u8() }
     if a == 0xFF05u32 {
         if g.tima_reload > 4u8 { return 0u8 }
@@ -1118,6 +1463,15 @@ fn Gb.read_io(g: Gb, a: u32) -> u8 {
         }
         return 0xFFu8
     }
+    if a == 0xFF56u32 {
+        if g.cgb {
+            let v = (g.ir_reg & 0xC1u8) | 0x3Cu8
+            // Sensor sees the console's own LED when the port is enabled.
+            if (g.ir_reg & 0xC0u8) == 0xC0u8 && (g.ir_reg & 1u8) != 0u8 { return v & 0xFDu8 }
+            return v | 0x02u8
+        }
+        return 0xFFu8
+    }
     if a == 0xFF70u32 {
         if g.cgb { return 0xF8u8 | (g.wram_bank & 0x07u8) }
         return 0xFFu8
@@ -1128,6 +1482,7 @@ fn Gb.read_io(g: Gb, a: u32) -> u8 {
 
 fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
     if a == 0xFF00u32 {
+        if g.sgb_on() { g.sgb_joyp_write(val & 0x30u8) }
         let old = g.joyp_select & 0x30u8
         g.joyp_select = val & 0x30u8
         // A newly selected line with a pressed button pulls the shared IRQ line low.
@@ -1269,6 +1624,14 @@ fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
     if a == 0xFF4Bu32 { g.wx = val; return }
     if a == 0xFF4Du32 {
         if g.cgb { g.key1_armed = (val & 0x01u8) != 0u8 }
+        return
+    }
+    if a == 0xFF50u32 {
+        if (val & 0x01u8) != 0u8 { g.boot_enabled = false }
+        return
+    }
+    if a == 0xFF56u32 {
+        if g.cgb { g.ir_reg = val & 0xC1u8 }
         return
     }
     if a == 0xFF4Fu32 {
@@ -1435,7 +1798,12 @@ fn Gb.serial_tick(mut g: Gb) {
         return
     }
     if (g.serial_ctrl & 0x81u8) != 0x81u8 { return }
-    if (g.sys_counter & 0x1FFu64) != 508u64 { return }
+    if g.cgb && (g.serial_ctrl & 0x02u8) != 0u8 {
+        // CGB fast serial clock: 32 times faster than the 8192 Hz clock.
+        if (g.sys_counter & 0x0Fu64) != 12u64 { return }
+    } else {
+        if (g.sys_counter & 0x1FFu64) != 508u64 { return }
+    }
     g.serial_bits += 1u8
     if g.serial_bits >= 8u8 {
         g.serial_bits = 0u8
@@ -2462,6 +2830,16 @@ fn Gb.render_scanline(mut g: Gb, line: u8) {
         g.render_scanline_cgb(line)
         return
     }
+    if g.sgb_on() {
+        if g.sgb_mask == 1u8 { return }
+        if g.sgb_mask == 2u8 || g.sgb_mask == 3u8 {
+            let blank: u8 = if g.sgb_mask == 3u8 { 3u8 } else { 0u8 }
+            let bxp = 0u32
+            let brow = line.to_u32() * 160u32
+            while bxp < 160u32 { g.fb[(brow + bxp).to_u64()] = blank; bxp += 1u32 }
+            return
+        }
+    }
     let ly = line.to_u32()
     let lcdc = g.lcdc
     let bg_enabled = (lcdc & 0x01u8) != 0u8
@@ -2717,6 +3095,38 @@ pub fn Gb.rgb_pixel(g: Gb, x: u32, y: u32) -> u32 {
     g.fb_rgb[(y * 160u32 + x).to_u64()]
 }
 
+fn sgb_to_rgb(c: u16) -> u32 {
+    let r5 = (c & 0x1Fu16).to_u32()
+    let g5 = ((c >> 5u16) & 0x1Fu16).to_u32()
+    let b5 = ((c >> 10u16) & 0x1Fu16).to_u32()
+    let r = (r5 << 3u32) | (r5 >> 2u32)
+    let gg = (g5 << 3u32) | (g5 >> 2u32)
+    let b = (b5 << 3u32) | (b5 >> 2u32)
+    (r << 16u32) | (gg << 8u32) | b
+}
+
+/// True when SGB palette data is active and should replace the DMG palette.
+pub fn Gb.sgb_palette_active(g: Gb) -> bool {
+    g.sgb_on() && g.sgb_colors
+}
+
+/// RGB888 for a screen pixel using the SGB attribute map and palette data.
+pub fn Gb.sgb_pixel(g: Gb, x: u32, y: u32) -> u32 {
+    if x >= 160u32 || y >= 144u32 { return 0u32 }
+    let shade = g.fb[(y * 160u32 + x).to_u64()].to_u32() & 3u32
+    let tx = x / 8u32
+    let ty = y / 8u32
+    let pal = g.sgb_attr[(ty * 20u32 + tx).to_u64()].to_u32() & 3u32
+    sgb_to_rgb(g.sgb_pal[(pal * 4u32 + shade).to_u64()])
+}
+
+/// Number of SGB players requested with MLT_REQ (1, 2 or 4) and the active one.
+pub fn Gb.sgb_player_count(g: Gb) -> u8 { g.sgb_players }
+pub fn Gb.sgb_active_player(g: Gb) -> u8 { g.sgb_player }
+
+/// Current SGB screen mask mode from MASK_EN (0 off, 1 freeze, 2 white, 3 black).
+pub fn Gb.sgb_mask_mode(g: Gb) -> u8 { g.sgb_mask }
+
 pub fn Gb.is_cgb(g: Gb) -> bool { g.cgb }
 pub fn Gb.is_double_speed(g: Gb) -> bool { g.double_speed }
 
@@ -2837,12 +3247,69 @@ fn rd64(data: [u8], p: u64) -> u64 {
     rd32(data, p).to_u64() | (rd32(data, p + 4u64).to_u64() << 32u64)
 }
 
-pub fn Gb.snapshot_state(g: Gb) -> Vec<u8> {
+fn state_rle_compress(data: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
-    out.push(0x42u8)
-    out.push(0x42u8)
-    out.push(0x53u8)
-    out.push(0x02u8)
+    let n = data.len()
+    let i = 0u64
+    while i < n {
+        let v = data[i]
+        let run = 1u64
+        while i + run < n && run < 128u64 && data[i + run] == v { run += 1u64 }
+        if run >= 3u64 {
+            out.push(0x80u8 | (run - 1u64).to_u8())
+            out.push(v)
+            i += run
+        } else {
+            let start = i
+            let cnt = 0u64
+            while i < n && cnt < 128u64 {
+                if i + 2u64 < n && data[i] == data[i + 1u64] && data[i] == data[i + 2u64] { break }
+                i += 1u64
+                cnt += 1u64
+            }
+            if cnt == 0u64 {
+                out.push(0u8)
+                out.push(data[i])
+                i += 1u64
+            } else {
+                out.push((cnt - 1u64).to_u8())
+                let j = 0u64
+                while j < cnt { out.push(data[start + j]); j += 1u64 }
+            }
+        }
+    }
+    out
+}
+
+fn state_rle_decompress(data: [u8], off: u64, raw_len: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let p = off
+    let total = data.len()
+    while out.len() < raw_len && p < total {
+        let ctl = data[p]
+        p += 1u64
+        if (ctl & 0x80u8) != 0u8 {
+            let cnt = (ctl & 0x7Fu8).to_u64() + 1u64
+            if p >= total { return [] }
+            let v = data[p]
+            p += 1u64
+            let k = 0u64
+            while k < cnt && out.len() < raw_len { out.push(v); k += 1u64 }
+            if k != cnt { return [] }
+        } else {
+            let cnt = ctl.to_u64() + 1u64
+            if p + cnt > total { return [] }
+            let k = 0u64
+            while k < cnt && out.len() < raw_len { out.push(data[p + k]); k += 1u64 }
+            if k != cnt { return [] }
+            p += cnt
+        }
+    }
+    out
+}
+
+fn Gb.state_body(g: Gb) -> Vec<u8> {
+    let out: Vec<u8> = []
     pu32(mut out, g.cart_ram.len().to_u32())
     { let i = 0u64; while i < g.cart_ram.len() { out.push(g.cart_ram[i]); i += 1u64 } }
     out.push(match g.mbc { .None => 0u8, .Mbc1 => 1u8, .Mbc2 => 2u8, .Mbc3 => 3u8, .Mbc5 => 4u8 })
@@ -3015,13 +3482,68 @@ pub fn Gb.snapshot_state(g: Gb) -> Vec<u8> {
     out.push(if g.ppu_line0 { 1u8 } else { 0u8 })
     pu64(mut out, g.frame_count)
     out.push(if g.frame_ready { 1u8 } else { 0u8 })
+    // v0x03 additions: hardware model and Super Game Boy host state.
+    out.push(g.model_id())
+    out.push(if g.cart_sgb { 1u8 } else { 0u8 })
+    out.push(g.sgb_select)
+    out.push(if g.sgb_armed { 1u8 } else { 0u8 })
+    pu16(mut out, g.sgb_bits)
+    { let i = 0u64; while i < 16u64 { out.push(g.sgb_pkt[i]); i += 1u64 } }
+    { let i = 0u64; while i < 112u64 { out.push(g.sgb_buf[i]); i += 1u64 } }
+    out.push(g.sgb_buf_len)
+    out.push(g.sgb_cmd)
+    out.push(g.sgb_need)
+    out.push(g.sgb_players)
+    out.push(g.sgb_player)
+    { let i = 0u64; while i < 16u64 { pu16(mut out, g.sgb_pal[i]); i += 1u64 } }
+    { let i = 0u64; while i < 360u64 { out.push(g.sgb_attr[i]); i += 1u64 } }
+    out.push(if g.sgb_colors { 1u8 } else { 0u8 })
+    out.push(g.sgb_mask)
+    out.push(g.ir_reg)
+    out.push(if g.boot_enabled { 1u8 } else { 0u8 })
     out
 }
 
+/// Save the whole core state as a v0x03 snapshot with RLE compression.
+pub fn Gb.snapshot_state(g: Gb) -> Vec<u8> {
+    let body = g.state_body()
+    let comp = state_rle_compress(body)
+    let out: Vec<u8> = []
+    out.push(0x42u8)
+    out.push(0x42u8)
+    out.push(0x53u8)
+    out.push(0x03u8)
+    out.push(1u8) // payload is RLE compressed
+    pu32(mut out, body.len().to_u32())
+    let i = 0u64
+    while i < comp.len() { out.push(comp[i]); i += 1u64 }
+    out
+}
+
+/// Restore a core state from a v0x02 or v0x03 snapshot.
 pub fn Gb.restore_state(mut g: Gb, data: [u8]) -> bool {
     if data.len() < 8u64 { return false }
-    if rd8(data, 0u64) != 0x42u8 || rd8(data, 1u64) != 0x42u8 || rd8(data, 2u64) != 0x53u8 || rd8(data, 3u64) != 0x02u8 { return false }
-    let p = 4u64
+    if rd8(data, 0u64) != 0x42u8 || rd8(data, 1u64) != 0x42u8 || rd8(data, 2u64) != 0x53u8 { return false }
+    let ver = rd8(data, 3u64)
+    if ver == 0x02u8 { return g.restore_state_body(data, 4u64, false) }
+    if ver != 0x03u8 { return false }
+    let flags = rd8(data, 4u64)
+    let raw_len = rd32(data, 5u64).to_u64()
+    if raw_len == 0u64 || raw_len > 0x100000u64 { return false }
+    let raw: Vec<u8> = []
+    if (flags & 1u8) != 0u8 {
+        raw = state_rle_decompress(data, 9u64, raw_len)
+    } else {
+        if 9u64 + raw_len > data.len() { return false }
+        let i = 0u64
+        while i < raw_len { raw.push(rd8(data, 9u64 + i)); i += 1u64 }
+    }
+    if raw.len() != raw_len { return false }
+    g.restore_state_body(raw, 0u64, true)
+}
+
+fn Gb.restore_state_body(mut g: Gb, data: [u8], start: u64, v3: bool) -> bool {
+    let p = start
     { let n = rd32(data, p).to_u64(); p += 4u64
       if p + n > data.len() { return false }
       let v: Vec<u8> = []
@@ -3377,6 +3899,57 @@ pub fn Gb.restore_state(mut g: Gb, data: [u8]) -> bool {
     p += 8u64
     g.frame_ready = rd8(data, p) != 0u8
     p += 1u64
+    if v3 {
+        let mv = rd8(data, p)
+        p += 1u64
+        g.model = match mv {
+            1u8 => Model.Dmg0
+            2u8 => Model.Mgb
+            3u8 => Model.Sgb
+            4u8 => Model.Sgb2
+            5u8 => Model.Cgb
+            _ => Model.Dmg
+        }
+        g.cart_sgb = rd8(data, p) != 0u8
+        p += 1u64
+        g.sgb_select = rd8(data, p)
+        p += 1u64
+        g.sgb_armed = rd8(data, p) != 0u8
+        p += 1u64
+        g.sgb_bits = rd16(data, p)
+        p += 2u64
+        if p + 16u64 > data.len() { return false }
+        { let i = 0u64; while i < 16u64 { g.sgb_pkt[i] = rd8(data, p + i); i += 1u64 } }
+        p += 16u64
+        if p + 112u64 > data.len() { return false }
+        { let i = 0u64; while i < 112u64 { g.sgb_buf[i] = rd8(data, p + i); i += 1u64 } }
+        p += 112u64
+        g.sgb_buf_len = rd8(data, p)
+        p += 1u64
+        g.sgb_cmd = rd8(data, p)
+        p += 1u64
+        g.sgb_need = rd8(data, p)
+        p += 1u64
+        g.sgb_players = rd8(data, p)
+        p += 1u64
+        g.sgb_player = rd8(data, p)
+        p += 1u64
+        if p + 32u64 > data.len() { return false }
+        { let i = 0u64; while i < 16u64 { g.sgb_pal[i] = rd16(data, p + i * 2u64); i += 1u64 } }
+        p += 32u64
+        if p + 360u64 > data.len() { return false }
+        { let i = 0u64; while i < 360u64 { g.sgb_attr[i] = rd8(data, p + i); i += 1u64 } }
+        p += 360u64
+        g.sgb_colors = rd8(data, p) != 0u8
+        p += 1u64
+        g.sgb_mask = rd8(data, p)
+        p += 1u64
+        g.ir_reg = rd8(data, p)
+        p += 1u64
+        let be = rd8(data, p) != 0u8
+        p += 1u64
+        g.boot_enabled = be && g.boot_rom.len() >= 0x100u64
+    }
     g.apu_pcm = []
     g.apu_read = 0u64
     g.frame_ready = false
