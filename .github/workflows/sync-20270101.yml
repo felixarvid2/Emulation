@@ -2,7 +2,6 @@ name: Sync project
 on: workflow_dispatch
 permissions:
   contents: write
-  workflows: write
 jobs:
   sync:
     runs-on: ubuntu-latest
@@ -10,8 +9,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Download and unpack
         run: |
-          curl -fsSL -o /tmp/sync.tar.gz https://envs.sh/N7JXxcmM.gz
-          echo "5279e2109a3d7aa8871e80dc73b77dfb29b4946a7b90dc59e8e5b90f860e7d36  /tmp/sync.tar.gz" | sha256sum -c -
+          curl -fsSL -o /tmp/sync.tar.gz https://envs.sh/hbZPeJ6v.gz
+          echo "c7153841fe0bc36b90d9e0adb07488f022fde570352e6797fd37ac5c5e164ee5  /tmp/sync.tar.gz" | sha256sum -c -
           tar -xzf /tmp/sync.tar.gz -C .
           rm -f .github/workflows/sync-20270101.yml
       - name: Commit and push
