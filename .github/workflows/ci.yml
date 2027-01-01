@@ -108,7 +108,7 @@ jobs:
       - name: Download test ROMs
         run: |
           mkdir -p /tmp/mooneye /tmp/gb-test-roms
-          curl -fsSL -o /tmp/mooneye.tar.xz https://github.com/Gekkio/mooneye-test-suite/releases/download/mts-20240926-1737-443f6e1/mts-20240926-1737-443f6e1.tar.xz
+          curl -fsSL -o /tmp/mooneye.tar.xz https://gekkio.fi/files/mooneye-test-suite/mts-20240926-1737-443f6e1/mts-20240926-1737-443f6e1.tar.xz
           tar -xJf /tmp/mooneye.tar.xz -C /tmp/mooneye
           curl -fsSL -o /tmp/gb-test-roms.tar.gz https://github.com/retrio/gb-test-roms/archive/refs/heads/master.tar.gz
           tar -xzf /tmp/gb-test-roms.tar.gz -C /tmp/gb-test-roms --strip-components=1
