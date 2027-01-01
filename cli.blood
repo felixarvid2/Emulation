@@ -42,9 +42,18 @@ fn write_ppm(g: bloodboy.gb.Gb, path: str) needs { std.sys.Fs } fails { std.sys.
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let args = std.os.args()
+        let raw_args = std.os.args()
+        let args: Vec<str> = []
+        let force_dmg = false
+        for a in raw_args {
+            if a == "--dmg" {
+                force_dmg = true
+            } else {
+                args.push(a.clone())
+            }
+        }
         if args.len() < 1u64 {
-            let _ = say("usage: bloodboy-cli <rom.gb> [max_frames] [screenshot.ppm]\n") ?? ()
+            let _ = say("usage: bloodboy-cli [--dmg] <rom.gb> [max_frames] [screenshot.ppm]\n") ?? ()
             return 1u8
         }
         let path = args[0]
@@ -59,6 +68,7 @@ pub fn main() -> u8 {
             max_frames = std.num.parse_u64(args[1]) ?? 5000u64
         }
         let g = bloodboy.gb.Gb.from_rom(bytes)
+        if force_dmg { g.force_dmg() }
         // Battery save: use <rom>.sav next to the ROM file.
         let sav_path = "${path}.sav"
         let has_sav = g.has_battery_save() && g.save_size() > 0u64

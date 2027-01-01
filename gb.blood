@@ -50,6 +50,7 @@ pub struct Gb {
     rtc_dots: u32 = 0u32
     pub title: str = ""
     pub cgb: bool = false
+    pub cart_cgb: bool = false
 
     // ---- memory ----
     vram: [u8; 16384] = [0u8; 16384]
@@ -147,6 +148,12 @@ pub struct Gb {
     pub buttons: u8 = 0u8
     serial_data: u8 = 0u8
     serial_ctrl: u8 = 0u8
+    serial_bits: u8 = 0u8
+    link_enabled: bool = false
+    link_pending: bool = false
+    link_master: bool = false
+    link_out: u8 = 0u8
+    link_timeout: u32 = 0u32
     dma_reg: u8 = 0xFFu8
     dma_src: u8 = 0u8
     dma_next_src: u8 = 0u8
@@ -189,7 +196,13 @@ pub struct Gb {
     wx: u8 = 0u8
     lcd_on: bool = false
     ppu_mode: u8 = 0u8
+    stat_mode: u8 = 0u8
     ppu_dots: u16 = 0u16
+    ppu_mode3_len: u16 = 172u16
+    stat_next_dot: u16 = 0xFFFFu16
+    stat_next_mode: u8 = 0u8
+    stat_lyc: bool = false
+    ppu_line0: bool = false
     win_line: u8 = 0u8
     stat_line: bool = false
     pub frame_count: u64 = 0u64
@@ -237,6 +250,7 @@ pub fn Gb.from_rom(move rom: Vec<u8>) -> Gb {
 fn Gb.init_header(mut g: Gb) {
     let cgb_flag = g.rom[0x143u64]
     g.cgb = cgb_flag == 0x80u8 || cgb_flag == 0xC0u8
+    g.cart_cgb = g.cgb
     let ctype = g.rom[0x147u64]
     g.mbc = match ctype {
         0x01u8 | 0x02u8 | 0x03u8 => .Mbc1
@@ -289,7 +303,7 @@ fn Gb.reset_regs(mut g: Gb) {
     } else {
         g.cpu = Cpu { a: 0x01u8, f: 0xB0u8, b: 0x00u8, c: 0x13u8, d: 0x00u8, e: 0xD8u8, h: 0x01u8, l: 0x4Du8, sp: 0xFFFEu16, pc: 0x0100u16 }
     }
-    g.sys_counter = 0u64
+    g.sys_counter = if g.cgb { 0u64 } else { 43979u64 }
     g.cpu_ticking = false
     g.cpu_m_used = 0u32
     g.tima = 0u8
@@ -299,10 +313,14 @@ fn Gb.reset_regs(mut g: Gb) {
     g.tima_reload = 0u8
     g.if_reg = 0x01u8
     g.ie_reg = 0u8
-    g.joyp_select = 0x30u8
+    g.joyp_select = 0x00u8
     g.buttons = 0u8
     g.serial_data = 0u8
     g.serial_ctrl = 0u8
+    g.serial_bits = 0u8
+    g.link_pending = false
+    g.link_master = false
+    g.link_timeout = 0u32
     g.lcdc = 0x91u8
     g.stat_enable = 0u8
     g.scy = 0u8
@@ -316,7 +334,13 @@ fn Gb.reset_regs(mut g: Gb) {
     g.wx = 0u8
     g.lcd_on = true
     g.ppu_mode = 2u8
+    g.stat_mode = 2u8
     g.ppu_dots = 0u16
+    g.ppu_mode3_len = 172u16
+    g.stat_next_dot = 0xFFFFu16
+    g.stat_next_mode = 0u8
+    g.stat_lyc = true
+    g.ppu_line0 = false
     g.win_line = 0u8
     g.stat_line = false
     g.frame_ready = false
@@ -353,6 +377,68 @@ fn Gb.reset_regs(mut g: Gb) {
     }
     g.apu_on = true
     g.apu_reset()
+}
+
+/// Switch a CGB-flagged cartridge to DMG mode (for DMG-only test ROMs).
+pub fn Gb.force_dmg(mut g: Gb) {
+    if !g.cgb { return }
+    g.cgb = false
+    g.reset_regs()
+}
+
+/// True when the cartridge header supports CGB mode, so DMG/CGB can be toggled.
+pub fn Gb.can_toggle_model(g: Gb) -> bool {
+    g.cart_cgb
+}
+
+/// Toggle CGB-compatible cartridges between DMG and CGB mode (resets the console).
+pub fn Gb.toggle_model(mut g: Gb) {
+    if !g.cart_cgb { return }
+    g.cgb = !g.cgb
+    g.reset()
+}
+
+/// True when serial transfers use the local link cable channel.
+pub fn Gb.link_enabled_tag(g: Gb) -> bool {
+    g.link_enabled
+}
+
+/// Enable or disable the local link cable. Disabling completes a pending byte with FF.
+pub fn Gb.set_link(mut g: Gb, on: bool) {
+    if g.link_enabled == on { return }
+    g.link_enabled = on
+    if !on && g.link_pending {
+        g.link_finish(0xFFu8)
+    }
+    if !on {
+        g.link_timeout = 0u32
+    }
+}
+
+/// 0 = idle, 1 = waiting for a clock/byte as slave, 2 = waiting as master.
+pub fn Gb.link_pending_state(g: Gb) -> u8 {
+    if !g.link_pending { return 0u8 }
+    if g.link_master { 2u8 } else { 1u8 }
+}
+
+pub fn Gb.link_out_byte(g: Gb) -> u8 {
+    g.link_out
+}
+
+/// Deliver a byte from the other console and finish the pending transfer.
+pub fn Gb.link_deliver(mut g: Gb, byte: u8) -> bool {
+    if !g.link_pending { return false }
+    g.link_finish(byte)
+    true
+}
+
+fn Gb.link_finish(mut g: Gb, byte: u8) {
+    g.serial_data = byte
+    g.serial_ctrl &= 0x7Fu8
+    g.serial_bits = 0u8
+    g.link_pending = false
+    g.link_timeout = 0u32
+    g.if_reg |= 0x08u8
 }
 
 pub fn Gb.reset(mut g: Gb) {
@@ -442,6 +528,135 @@ fn Gb.wram_offset(g: Gb, a: u32) -> u32 {
     if rel < 0x1000u32 { rel } else { g.wram_bank_active() * 0x1000u32 + (rel - 0x1000u32) }
 }
 
+// ===========================================================================
+// DMG OAM corruption bug
+// ===========================================================================
+// While the PPU scans OAM in mode 2, a CPU access to $FE00-$FEFF (or an
+// increment/decrement unit cycle whose value is in that range) corrupts the
+// OAM row the scan is reading. Rows 0 and 20 are not corrupted. The patterns
+// follow SameBoy's DMG model (write, base read and the row-specific read
+// cases).
+
+@overflow(wrap)
+fn Gb.oam_word(g: Gb, off: u32) -> u16 {
+    let i = off.to_u64()
+    g.oam[i].to_u16() | (g.oam[i + 1u64].to_u16() << 8u16)
+}
+
+fn Gb.oam_set_word(mut g: Gb, off: u32, v: u16) {
+    let i = off.to_u64()
+    g.oam[i] = (v & 0xFFu16).to_u8()
+    g.oam[i + 1u64] = (v >> 8u16).to_u8()
+}
+
+@overflow(wrap)
+fn Gb.oam_bug_row(g: Gb) -> u32 {
+    if g.cgb { return 0u32 }
+    if !g.lcd_on || g.ly >= 144u8 || g.ppu_mode != 2u8 { return 0u32 }
+    let s = g.ppu_dots / 4u16
+    if s >= 1u16 && s <= 19u16 { s.to_u32() * 8u32 } else { 0u32 }
+}
+
+@overflow(wrap)
+fn Gb.oam_bug_write_at(mut g: Gb, row: u32) {
+    let a = g.oam_word(row)
+    let b = g.oam_word(row - 8u32)
+    let c = g.oam_word(row - 4u32)
+    let v = ((a ^ c) & (b ^ c)) ^ c
+    g.oam_set_word(row, v)
+    let i = 2u32
+    while i < 8u32 {
+        g.oam[(row + i).to_u64()] = g.oam[(row - 8u32 + i).to_u64()]
+        i += 1u32
+    }
+}
+
+@overflow(wrap)
+fn Gb.oam_bug_read_at(mut g: Gb, row: u32) {
+    let row_mod = row & 0x18u32
+    if row_mod == 0x10u32 {
+        // Rows $10, $30, $50, $70, $90.
+        if row < 0x98u32 {
+            let a = g.oam_word(row - 16u32)
+            let b = g.oam_word(row - 8u32)
+            let c = g.oam_word(row)
+            let d = g.oam_word(row - 4u32)
+            let v = (b & (a | c | d)) | (a & c & d)
+            g.oam_set_word(row - 8u32, v)
+            let i = 0u32
+            while i < 8u32 {
+                g.oam[(row - 16u32 + i).to_u64()] = g.oam[(row - 8u32 + i).to_u64()]
+                i += 1u32
+            }
+        }
+    } else if row_mod == 0x00u32 {
+        // Rows $20, $40, $60, $80.
+        if row < 0x98u32 {
+            if row == 0x40u32 {
+                let a = g.oam_word(0u32)
+                let b = g.oam_word(row)
+                let c = g.oam_word(row - 4u32)
+                let d = g.oam_word(row - 6u32)
+                let e = g.oam_word(row - 8u32)
+                let f = g.oam_word(row - 14u32)
+                let gg = g.oam_word(row - 16u32)
+                let h = g.oam_word(row - 32u32)
+                let v = (e & (h | gg | ((d ^ 0xFFFFu16) & f) | c | b)) | (c & gg & h)
+                g.oam_set_word(row - 8u32, v)
+            } else {
+                let a = g.oam_word(row)
+                let b = g.oam_word(row - 4u32)
+                let c = g.oam_word(row - 8u32)
+                let d = g.oam_word(row - 16u32)
+                let e = g.oam_word(row - 32u32)
+                let v = if row == 0x20u32 {
+                    (c & (a | b | d | e)) | (a & b & d & e)
+                } else if row == 0x60u32 {
+                    (c & (a | b | d | e)) | (b & d & e)
+                } else {
+                    c | (a & b & d & e)
+                }
+                g.oam_set_word(row - 8u32, v)
+            }
+            let i = 0u32
+            while i < 8u32 {
+                let bv = g.oam[(row - 8u32 + i).to_u64()]
+                g.oam[(row - 16u32 + i).to_u64()] = bv
+                g.oam[(row - 32u32 + i).to_u64()] = bv
+                i += 1u32
+            }
+        }
+    } else {
+        let a = g.oam_word(row)
+        let b = g.oam_word(row - 8u32)
+        let c = g.oam_word(row - 4u32)
+        let v = b | (a & c)
+        g.oam_set_word(row - 8u32, v)
+        g.oam_set_word(row, v)
+    }
+    let i = 0u32
+    while i < 8u32 {
+        g.oam[(row + i).to_u64()] = g.oam[(row - 8u32 + i).to_u64()]
+        i += 1u32
+    }
+    if row == 0x80u32 {
+        let j = 0u32
+        while j < 8u32 {
+            g.oam[j.to_u64()] = g.oam[(0x80u32 + j).to_u64()]
+            j += 1u32
+        }
+    }
+}
+
+fn Gb.oam_bug_access(mut g: Gb, addr: u16, is_read: bool) {
+    if g.cgb { return }
+    let a = addr.to_u32()
+    if a < 0xFE00u32 || a >= 0xFF00u32 { return }
+    let row = g.oam_bug_row()
+    if row == 0u32 { return }
+    if is_read { g.oam_bug_read_at(row) } else { g.oam_bug_write_at(row) }
+}
+
 @overflow(wrap)
 pub fn Gb.read8(g: Gb, addr: u16) -> u8 {
     let a = addr.to_u32()
@@ -454,7 +669,7 @@ pub fn Gb.read8(g: Gb, addr: u16) -> u8 {
         return g.rom_byte(bank.to_u64() * 0x4000u64 + (a - 0x4000u32).to_u64())
     }
     if a < 0xA000u32 {
-        if g.lcd_on && g.ppu_mode == 3u8 { return 0xFFu8 }
+        if g.vram_read_locked() { return 0xFFu8 }
         return g.vram[g.vram_offset(a).to_u64()]
     }
     if a < 0xC000u32 {
@@ -464,7 +679,7 @@ pub fn Gb.read8(g: Gb, addr: u16) -> u8 {
         return g.wram[g.wram_offset(a).to_u64()]
     }
     if a < 0xFEA0u32 {
-        if g.dma_active || (g.lcd_on && (g.ppu_mode == 2u8 || g.ppu_mode == 3u8)) { return 0xFFu8 }
+        if g.dma_active || g.oam_read_locked() { return 0xFFu8 }
         return g.oam[(a - 0xFE00u32).to_u64()]
     }
     if a < 0xFF00u32 {
@@ -487,7 +702,7 @@ pub fn Gb.write8(mut g: Gb, addr: u16, val: u8) {
         return
     }
     if a < 0xA000u32 {
-        if g.lcd_on && g.ppu_mode == 3u8 { return }
+        if g.vram_write_locked() { return }
         g.vram[g.vram_offset(a).to_u64()] = val
         return
     }
@@ -500,7 +715,7 @@ pub fn Gb.write8(mut g: Gb, addr: u16, val: u8) {
         return
     }
     if a < 0xFEA0u32 {
-        if g.dma_active || (g.lcd_on && (g.ppu_mode == 2u8 || g.ppu_mode == 3u8)) { return }
+        if g.dma_active || g.oam_write_locked() { return }
         g.oam[(a - 0xFE00u32).to_u64()] = val
         return
     }
@@ -711,7 +926,10 @@ fn Gb.read_io(g: Gb, a: u32) -> u8 {
     if a == 0xFF01u32 { return g.serial_data }
     if a == 0xFF02u32 { return g.serial_ctrl | 0x7Eu8 }
     if a == 0xFF04u32 { return ((g.sys_counter >> 8u64) & 0xFFu64).to_u8() }
-    if a == 0xFF05u32 { return g.tima }
+    if a == 0xFF05u32 {
+        if g.tima_reload > 4u8 { return 0u8 }
+        return g.tima
+    }
     if a == 0xFF06u32 { return g.tma }
     if a == 0xFF07u32 { return g.tac | 0xF8u8 }
     if a == 0xFF0Fu32 { return g.if_reg | 0xE0u8 }
@@ -734,8 +952,8 @@ fn Gb.read_io(g: Gb, a: u32) -> u8 {
     if a == 0xFF40u32 { return g.lcdc }
     if a == 0xFF41u32 {
         let v = 0x80u8 | (g.stat_enable & 0x78u8)
-        if g.ly == g.lyc { v |= 0x04u8 }
-        if g.lcd_on { v |= g.ppu_mode & 0x03u8 }
+        if g.stat_lyc { v |= 0x04u8 }
+        if g.lcd_on { v |= g.stat_mode & 0x03u8 }
         return v
     }
     if a == 0xFF42u32 { return g.scy }
@@ -782,7 +1000,7 @@ fn Gb.read_io(g: Gb, a: u32) -> u8 {
     }
     if a == 0xFF69u32 {
         if g.cgb {
-            if g.lcd_on && g.ppu_mode == 3u8 { return 0xFFu8 }
+            if g.vram_write_locked() { return 0xFFu8 }
             return g.pal_bg[(g.bg_pal_idx & 0x3Fu8).to_u64()]
         }
         return 0xFFu8
@@ -797,7 +1015,7 @@ fn Gb.read_io(g: Gb, a: u32) -> u8 {
     }
     if a == 0xFF6Bu32 {
         if g.cgb {
-            if g.lcd_on && g.ppu_mode == 3u8 { return 0xFFu8 }
+            if g.vram_write_locked() { return 0xFFu8 }
             return g.pal_obj[(g.obj_pal_idx & 0x3Fu8).to_u64()]
         }
         return 0xFFu8
@@ -820,11 +1038,24 @@ fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
     }
     if a == 0xFF01u32 { g.serial_data = val; return }
     if a == 0xFF02u32 {
-        g.serial_ctrl = val & 0x7Fu8
+        g.serial_ctrl = val
+        g.serial_bits = 0u8
+        if g.link_enabled {
+            if (val & 0x80u8) != 0u8 {
+                g.link_pending = true
+                g.link_master = (val & 0x01u8) != 0u8
+                g.link_out = g.serial_data
+                g.link_timeout = 0u32
+            } else {
+                g.link_pending = false
+            }
+            return
+        }
         if (val & 0x81u8) == 0x81u8 {
+            // Capture output at once for test ROMs, but finish the transfer
+            // on the serial clock edge like real hardware.
             g.serial_text.push(g.serial_data)
             g.serial_data = 0xFFu8
-            g.if_reg |= 0x08u8
         }
         return
     }
@@ -837,14 +1068,15 @@ fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
         return
     }
     if a == 0xFF05u32 {
-        // Writes during the reload cycle are ignored; TIMA is reloaded from TMA.
-        if g.tima_reload == 0u8 && !g.tima_reload_hit { g.tima = val }
+        // Writes during the 4 dots after reload are ignored.
+        if g.tima_reload >= 1u8 && g.tima_reload <= 4u8 { return }
+        g.tima = val
         return
     }
     if a == 0xFF06u32 {
         g.tma = val
-        // Writing TMA while a reload is pending reloads TIMA immediately.
-        if g.tima_reload > 0u8 || g.tima_reload_hit { g.tima = val }
+        // A TMA write during reload also updates TIMA.
+        if g.tima_reload > 0u8 { g.tima = val }
         return
     }
     if a == 0xFF07u32 {
@@ -888,17 +1120,24 @@ fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
             g.lcd_on = true
             g.ly = 0u8
             g.ppu_dots = 0u16
-            g.ppu_mode = 2u8
+            g.ppu_mode = 0u8
+            g.stat_mode = 0u8
+            g.ppu_line0 = true
+            g.stat_next_dot = 79u16
+            g.stat_next_mode = 3u8
             g.win_line = 0u8
-            g.stat_line = false
+            g.stat_lyc = g.ly == g.lyc
             g.update_stat_line()
         } else if !now_on && was_on {
             g.lcd_on = false
             g.ly = 0u8
             g.ppu_dots = 0u16
             g.ppu_mode = 0u8
+            g.stat_mode = 0u8
+            g.ppu_line0 = false
+            g.stat_next_dot = 0xFFFFu16
             g.win_line = 0u8
-            g.stat_line = false
+            // The STAT interrupt line and LYC flag keep their state while off.
         }
         return
     }
@@ -909,7 +1148,14 @@ fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
     }
     if a == 0xFF42u32 { g.scy = val; return }
     if a == 0xFF43u32 { g.scx = val; return }
-    if a == 0xFF45u32 { g.lyc = val; g.update_stat_line(); return }
+    if a == 0xFF45u32 {
+        g.lyc = val
+        if g.lcd_on {
+            g.stat_lyc = g.ly == g.lyc
+            g.update_stat_line()
+        }
+        return
+    }
     if a == 0xFF46u32 {
         // OAM DMA starts after a short delay and copies one byte per M-cycle.
         g.dma_reg = val
@@ -969,7 +1215,7 @@ fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
     }
     if a == 0xFF69u32 {
         if g.cgb {
-            if g.lcd_on && g.ppu_mode == 3u8 { return }
+            if g.vram_write_locked() { return }
             let i = g.bg_pal_idx & 0x3Fu8
             g.pal_bg[i.to_u64()] = val
             if g.bg_pal_auto { g.bg_pal_idx = (i + 1u8) & 0x3Fu8 }
@@ -985,7 +1231,7 @@ fn Gb.write_io(mut g: Gb, a: u32, val: u8) {
     }
     if a == 0xFF6Bu32 {
         if g.cgb {
-            if g.lcd_on && g.ppu_mode == 3u8 { return }
+            if g.vram_write_locked() { return }
             let i = g.obj_pal_idx & 0x3Fu8
             g.pal_obj[i.to_u64()] = val
             if g.obj_pal_auto { g.obj_pal_idx = (i + 1u8) & 0x3Fu8 }
@@ -1068,8 +1314,10 @@ fn Gb.timer_signal(g: Gb) -> bool {
 
 fn Gb.timer_increment(mut g: Gb) {
     if g.tima == 0xFFu8 {
-        g.tima = 0u8
-        g.tima_reload = 4u8
+        // Overflow: TIMA reads 0 for 4 dots, then the value is visible for
+        // 4 dots while TIMA writes are ignored. The interrupt fires at once.
+        g.tima = g.tma
+        g.tima_reload = 8u8
         g.if_reg |= 0x04u8
     } else {
         g.tima = g.tima.wrapping_add(1u8)
@@ -1077,13 +1325,30 @@ fn Gb.timer_increment(mut g: Gb) {
 }
 
 @overflow(wrap)
+fn Gb.serial_tick(mut g: Gb) {
+    if g.link_enabled {
+        if !g.link_pending { return }
+        if g.link_master {
+            g.link_timeout += 1u32
+            if g.link_timeout >= 2000000u32 {
+                g.link_finish(0xFFu8)
+            }
+        }
+        return
+    }
+    if (g.serial_ctrl & 0x81u8) != 0x81u8 { return }
+    if (g.sys_counter & 0x1FFu64) != 508u64 { return }
+    g.serial_bits += 1u8
+    if g.serial_bits >= 8u8 {
+        g.serial_bits = 0u8
+        g.serial_ctrl &= 0x7Fu8
+        g.if_reg |= 0x08u8
+    }
+}
+
 fn Gb.timer_tick(mut g: Gb) {
     if g.tima_reload > 0u8 {
         g.tima_reload -= 1u8
-        if g.tima_reload == 0u8 {
-            g.tima = g.tma
-            g.tima_reload_hit = true
-        }
     }
     let signal = g.timer_signal()
     if g.timer_prev && !signal { g.timer_increment() }
@@ -1152,6 +1417,7 @@ pub fn Gb.run_dots(mut g: Gb, dots: u32) {
     let i = 0u32
     while i < dots {
         g.sys_counter = g.sys_counter.wrapping_add(1u64)
+        g.serial_tick()
         g.timer_tick()
         g.dma_tick()
         if (!fast || (i & 1u32) == 1u32) && g.lcd_on { g.ppu_tick() }
@@ -1174,24 +1440,34 @@ pub fn Gb.step_instruction(mut g: Gb) -> u32 {
     if pending != 0u8 && g.cpu.ime {
         g.cpu.ime = false
         g.cpu.ime_delay = 0u8
-        let bit = 0u8
-        while bit < 5u8 {
-            if ((pending >> bit) & 1u8) != 0u8 { break }
-            bit += 1u8
-        }
-        g.if_reg = g.if_reg & ((1u8 << bit) ^ 0x1Fu8)
+        let queue = pending
         let pc = g.cpu.pc
         // Interrupt dispatch: 5 M-cycles. Two internal cycles, then the two
-        // stack writes, then one internal cycle while PC is loaded.
+        // stack writes, then one internal cycle while PC is loaded. The two
+        // pushes may change IE or IF (when SP points at $FFFF or $FF0F), so
+        // the pending bits are checked again after each push.
         g.cpu_ticking = true
         g.cpu_m_used = 0u32
         g.cpu_cycle()
         g.cpu_cycle()
-        g.push16(pc)
+        g.push16_high(pc)
+        queue = g.ie_reg
+        g.push16_low(pc)
+        queue = (queue & g.if_reg) & 0x1Fu8
         g.cpu_cycle()
         g.cpu_ticking = false
         g.cpu_m_used = 0u32
-        g.cpu.pc = 0x40u16 + (bit.to_u16() << 3u16)
+        if queue != 0u8 {
+            let bit = 0u8
+            while bit < 5u8 {
+                if ((queue >> bit) & 1u8) != 0u8 { break }
+                bit += 1u8
+            }
+            g.if_reg = g.if_reg & ((1u8 << bit) ^ 0xFFu8)
+            g.cpu.pc = 0x40u16 + (bit.to_u16() << 3u16)
+        } else {
+            g.cpu.pc = 0u16
+        }
         return 20u32
     }
     // Each opcode fetch and operand/memory access advances the machine by one
@@ -1240,7 +1516,6 @@ pub fn Gb.run_frame(mut g: Gb) -> u32 {
 /// One CPU M-cycle (4 dots) with no memory access.
 fn Gb.cpu_cycle(mut g: Gb) {
     if g.cpu_ticking {
-        g.tima_reload_hit = false
         g.run_dots(4u32)
         g.cpu_m_used += 1u32
     }
@@ -1248,11 +1523,13 @@ fn Gb.cpu_cycle(mut g: Gb) {
 
 fn Gb.bus_read(mut g: Gb, addr: u16) -> u8 {
     g.cpu_cycle()
+    g.oam_bug_access(addr, true)
     g.read8(addr)
 }
 
 fn Gb.bus_write(mut g: Gb, addr: u16, val: u8) {
     g.cpu_cycle()
+    g.oam_bug_access(addr, false)
     g.write8(addr, val)
 }
 
@@ -1344,8 +1621,16 @@ fn Gb.set_r8(mut g: Gb, idx: u8, v: u8) {
 
 @overflow(wrap)
 fn Gb.push16(mut g: Gb, v: u16) {
+    g.push16_high(v)
+    g.push16_low(v)
+}
+
+fn Gb.push16_high(mut g: Gb, v: u16) {
     g.cpu.sp = g.cpu.sp.wrapping_sub(1u16)
     g.bus_write(g.cpu.sp, (v >> 8u16).to_u8())
+}
+
+fn Gb.push16_low(mut g: Gb, v: u16) {
     g.cpu.sp = g.cpu.sp.wrapping_sub(1u16)
     g.bus_write(g.cpu.sp, v.to_u8())
 }
@@ -1534,6 +1819,8 @@ fn Gb.exec(mut g: Gb, op: u8) -> u32 {
         }
         if z == 3u8 {
             let v = g.get_rp(p)
+            g.cpu_cycle()
+            g.oam_bug_access(v, false)
             if q == 0u8 { g.set_rp(p, v.wrapping_add(1u16)) } else { g.set_rp(p, v.wrapping_sub(1u16)) }
             return 2u32
         }
@@ -1724,7 +2011,9 @@ fn Gb.exec(mut g: Gb, op: u8) -> u32 {
             return 1u32
         }
         if y == 7u8 { // EI
-            g.cpu.ime_delay = 2u8
+            // IME turns on after the instruction following EI. A second EI
+            // does not extend that delay.
+            if g.cpu.ime_delay == 0u8 { g.cpu.ime_delay = 2u8 }
             return 1u32
         }
         return 1u32 // undefined opcode: treat as NOP
@@ -1747,6 +2036,7 @@ fn Gb.exec(mut g: Gb, op: u8) -> u32 {
         if q == 0u8 { // PUSH rr
             let v = g.get_rp2(p)
             g.cpu_cycle()
+            g.oam_bug_access(g.cpu.sp, false)
             g.push16(v)
             return 4u32
         }
@@ -1857,51 +2147,177 @@ fn Gb.exec_cb(mut g: Gb) -> u32 {
 // ===========================================================================
 
 @overflow(wrap)
+fn Gb.mode3_length(g: Gb) -> u16 {
+    let fine = (g.scx & 7u8).to_u16()
+    let len = 172u16 + fine
+    // Window penalty: 6 dots (plus 1 when WX=0 with fine scroll).
+    let win_on = (g.lcdc & 0x20u8) != 0u8 && g.wy <= g.ly && g.wx <= 165u8
+    if win_on {
+        len += 6u16
+        if g.wx == 0u8 && fine > 0u16 { len += 1u16 }
+    }
+    if (g.lcdc & 0x02u8) == 0u8 { return len }
+    // Select up to 10 sprites on this line, in OAM order.
+    let height = if (g.lcdc & 0x04u8) != 0u8 { 16i16 } else { 8i16 }
+    let xs: Vec<u8> = []
+    let i = 0u32
+    while i < 40u32 && xs.len() < 10u64 {
+        let b = i * 4u32
+        let y = g.oam[b.to_u64()].to_i16() - 16i16
+        if y <= g.ly.to_i16() && g.ly.to_i16() < y + height {
+            xs.push(g.oam[(b + 1u32).to_u64()])
+        }
+        i += 1u32
+    }
+    // Sort by X coordinate (stable insertion sort).
+    let a = 0u64
+    while a < xs.len() {
+        let v = xs[a]
+        let j = a
+        while j > 0u64 && xs[j - 1u64] > v {
+            xs[j] = xs[j - 1u64]
+            j -= 1u64
+        }
+        xs[j] = v
+        a += 1u64
+    }
+    let paid = 0u64
+    let k = 0u64
+    while k < xs.len() {
+        let x = xs[k]
+        if x < 168u8 {
+            let tile = 63u32
+            let offset = 0u32
+            if x != 0u8 {
+                let pos = x.to_u32() + fine.to_u32()
+                tile = pos / 8u32
+                offset = pos % 8u32
+            }
+            len += 6u16
+            let bit = 1u64 << (tile & 63u32).to_u64()
+            if (paid & bit) == 0u64 {
+                paid |= bit
+                if offset < 5u32 { len += (5u32 - offset).to_u16() }
+            }
+        }
+        k += 1u64
+    }
+    len
+}
+
+@overflow(wrap)
 fn Gb.ppu_tick(mut g: Gb) {
     g.ppu_dots += 1u16
-    if g.ppu_dots >= 456u16 {
+    if g.ppu_dots >= 456u16 || (g.ppu_line0 && g.ppu_dots >= 452u16) {
         g.ppu_dots = 0u16
+        g.stat_next_dot = 0xFFFFu16
+        g.ppu_line0 = false
+        g.stat_mode = 0u8
+        g.stat_lyc = false
         g.ly = g.ly.wrapping_add(1u8)
         if g.ly == 144u8 {
             g.ppu_mode = 1u8
             g.if_reg |= 0x01u8
+            // The mode 2 STAT source also pulses at the start of VBlank.
+            if (g.stat_enable & 0x20u8) != 0u8 && !g.stat_line { g.if_reg |= 0x02u8 }
             g.frame_count = g.frame_count.wrapping_add(1u64)
             g.frame_ready = true
+            g.stat_next_dot = 1u16
+            g.stat_next_mode = 1u8
         } else if g.ly >= 154u8 {
             g.ly = 0u8
             g.ppu_mode = 2u8
             g.win_line = 0u8
+            g.stat_next_dot = 1u16
+            g.stat_next_mode = 2u8
         } else if g.ly < 144u8 {
             g.ppu_mode = 2u8
+            g.stat_next_dot = 1u16
+            g.stat_next_mode = 2u8
+        } else {
+            g.ppu_mode = 1u8
+            g.stat_next_dot = 1u16
+            g.stat_next_mode = 1u8
         }
         g.update_stat_line()
         return
     }
     if g.ly < 144u8 {
-        if g.ppu_mode == 2u8 && g.ppu_dots == 80u16 {
-            g.ppu_mode = 3u8
-            g.update_stat_line()
-        } else if g.ppu_mode == 3u8 && g.ppu_dots == 252u16 {
-            g.render_scanline(g.ly)
-            g.ppu_mode = 0u8
-            g.update_stat_line()
-            if g.cgb && g.hdma_active { g.hdma_copy_block() }
+        if g.ppu_line0 {
+            if g.ppu_dots == 78u16 {
+                g.ppu_mode = 3u8
+                g.update_stat_line()
+            } else if g.ppu_dots == 249u16 {
+                g.ppu_mode = 0u8
+                g.render_scanline(0u8)
+                g.stat_next_dot = 250u16
+                g.stat_next_mode = 0u8
+                g.update_stat_line()
+                if g.cgb && g.hdma_active { g.hdma_copy_block() }
+            }
+        } else {
+            if g.ppu_mode == 2u8 && g.ppu_dots == 80u16 {
+                let len = g.mode3_length()
+                g.ppu_mode3_len = len
+                g.ppu_mode = 3u8
+                g.stat_next_dot = 81u16
+                g.stat_next_mode = 3u8
+                g.update_stat_line()
+            } else if g.ppu_mode == 3u8 && g.ppu_dots == 80u16 + g.ppu_mode3_len {
+                g.ppu_mode = 0u8
+                g.render_scanline(g.ly)
+                g.stat_next_dot = 81u16 + g.ppu_mode3_len
+                g.stat_next_mode = 0u8
+                g.update_stat_line()
+                if g.cgb && g.hdma_active { g.hdma_copy_block() }
+            }
         }
+    }
+    if g.ppu_dots == 1u16 {
+        g.stat_lyc = g.ly == g.lyc
+        g.update_stat_line()
+    }
+    if g.ppu_dots == g.stat_next_dot {
+        g.stat_mode = g.stat_next_mode
+        g.stat_next_dot = 0xFFFFu16
     }
 }
 
 fn Gb.update_stat_line(mut g: Gb) {
-    let line = false
-    if g.lcd_on {
-        let en = g.stat_enable
-        let lyc_hit = g.ly == g.lyc
-        line = ((en & 0x40u8) != 0u8 && lyc_hit)
-            || ((en & 0x20u8) != 0u8 && g.ppu_mode == 2u8)
-            || ((en & 0x10u8) != 0u8 && g.ppu_mode == 1u8)
-            || ((en & 0x08u8) != 0u8 && g.ppu_mode == 0u8)
-    }
+    if !g.lcd_on { return }
+    let en = g.stat_enable
+    let line = ((en & 0x40u8) != 0u8 && g.stat_lyc)
+        || ((en & 0x20u8) != 0u8 && g.ppu_mode == 2u8)
+        || ((en & 0x10u8) != 0u8 && g.ppu_mode == 1u8)
+        || ((en & 0x08u8) != 0u8 && g.ppu_mode == 0u8)
     if line && !g.stat_line { g.if_reg |= 0x02u8 }
     g.stat_line = line
+}
+
+fn Gb.oam_read_locked(g: Gb) -> bool {
+    if !g.lcd_on { return false }
+    if g.stat_mode == 2u8 || g.stat_mode == 3u8 { return true }
+    if g.ppu_mode == 2u8 && g.ppu_dots == 0u16 && !g.ppu_line0 { return true }
+    false
+}
+
+fn Gb.oam_write_locked(g: Gb) -> bool {
+    if !g.lcd_on { return false }
+    if g.stat_mode == 0u8 || g.stat_mode == 1u8 { return false }
+    // On DMG, OAM writes are allowed late in the OAM search (index 37).
+    if !g.ppu_line0 && g.ly < 144u8 && g.ppu_dots >= 77u16 && g.ppu_dots <= 80u16 { return false }
+    true
+}
+
+fn Gb.vram_read_locked(g: Gb) -> bool {
+    if !g.lcd_on { return false }
+    if g.stat_mode == 3u8 { return true }
+    if g.ppu_dots >= 77u16 && g.stat_mode == 2u8 { return true }
+    false
+}
+
+fn Gb.vram_write_locked(g: Gb) -> bool {
+    g.lcd_on && g.stat_mode == 3u8
 }
 
 @overflow(wrap)
@@ -2254,7 +2670,7 @@ pub fn Gb.oam_read(g: Gb, offset: u64) -> u8 {
     if offset < 160u64 { g.oam[offset] } else { 0u8 }
 }
 
-pub fn Gb.mode(g: Gb) -> u8 { g.ppu_mode }
+pub fn Gb.mode(g: Gb) -> u8 { if g.lcd_on { g.stat_mode } else { 0u8 } }
 pub fn Gb.ly_value(g: Gb) -> u8 { g.ly }
 pub fn Gb.lcd_enabled(g: Gb) -> bool { g.lcd_on }
 pub fn Gb.if_value(g: Gb) -> u8 { g.if_reg }
@@ -2328,7 +2744,7 @@ pub fn Gb.snapshot_state(g: Gb) -> Vec<u8> {
     out.push(0x42u8)
     out.push(0x42u8)
     out.push(0x53u8)
-    out.push(0x01u8)
+    out.push(0x02u8)
     pu32(mut out, g.cart_ram.len().to_u32())
     { let i = 0u64; while i < g.cart_ram.len() { out.push(g.cart_ram[i]); i += 1u64 } }
     out.push(match g.mbc { .None => 0u8, .Mbc1 => 1u8, .Mbc2 => 2u8, .Mbc3 => 3u8, .Mbc5 => 4u8 })
@@ -2348,6 +2764,7 @@ pub fn Gb.snapshot_state(g: Gb) -> Vec<u8> {
     { let i = 0u64; while i < 5u64 { out.push(g.rtc_latched[i]); i += 1u64 } }
     pu32(mut out, g.rtc_dots)
     out.push(if g.cgb { 1u8 } else { 0u8 })
+    out.push(if g.cart_cgb { 1u8 } else { 0u8 })
     { let i = 0u64; while i < 16384u64 { out.push(g.vram[i]); i += 1u64 } }
     { let i = 0u64; while i < 32768u64 { out.push(g.wram[i]); i += 1u64 } }
     { let i = 0u64; while i < 160u64 { out.push(g.oam[i]); i += 1u64 } }
@@ -2445,6 +2862,12 @@ pub fn Gb.snapshot_state(g: Gb) -> Vec<u8> {
     out.push(g.buttons)
     out.push(g.serial_data)
     out.push(g.serial_ctrl)
+    out.push(g.serial_bits)
+    out.push(if g.link_enabled { 1u8 } else { 0u8 })
+    out.push(if g.link_pending { 1u8 } else { 0u8 })
+    out.push(if g.link_master { 1u8 } else { 0u8 })
+    out.push(g.link_out)
+    pu32(mut out, g.link_timeout)
     out.push(g.dma_reg)
     out.push(g.dma_src)
     out.push(g.dma_next_src)
@@ -2486,6 +2909,12 @@ pub fn Gb.snapshot_state(g: Gb) -> Vec<u8> {
     pu16(mut out, g.ppu_dots)
     out.push(g.win_line)
     out.push(if g.stat_line { 1u8 } else { 0u8 })
+    out.push(g.stat_mode)
+    pu16(mut out, g.ppu_mode3_len)
+    pu16(mut out, g.stat_next_dot)
+    out.push(g.stat_next_mode)
+    out.push(if g.stat_lyc { 1u8 } else { 0u8 })
+    out.push(if g.ppu_line0 { 1u8 } else { 0u8 })
     pu64(mut out, g.frame_count)
     out.push(if g.frame_ready { 1u8 } else { 0u8 })
     out
@@ -2493,7 +2922,7 @@ pub fn Gb.snapshot_state(g: Gb) -> Vec<u8> {
 
 pub fn Gb.restore_state(mut g: Gb, data: [u8]) -> bool {
     if data.len() < 8u64 { return false }
-    if rd8(data, 0u64) != 0x42u8 || rd8(data, 1u64) != 0x42u8 || rd8(data, 2u64) != 0x53u8 || rd8(data, 3u64) != 0x01u8 { return false }
+    if rd8(data, 0u64) != 0x42u8 || rd8(data, 1u64) != 0x42u8 || rd8(data, 2u64) != 0x53u8 || rd8(data, 3u64) != 0x02u8 { return false }
     let p = 4u64
     { let n = rd32(data, p).to_u64(); p += 4u64
       if p + n > data.len() { return false }
@@ -2536,6 +2965,8 @@ pub fn Gb.restore_state(mut g: Gb, data: [u8]) -> bool {
     g.rtc_dots = rd32(data, p)
     p += 4u64
     g.cgb = rd8(data, p) != 0u8
+    p += 1u64
+    g.cart_cgb = rd8(data, p) != 0u8
     p += 1u64
     if p + 16384u64 > data.len() { return false }
     { let i = 0u64; while i < 16384u64 { g.vram[i] = rd8(data, p + i); i += 1u64 } }
@@ -2736,6 +3167,18 @@ pub fn Gb.restore_state(mut g: Gb, data: [u8]) -> bool {
     p += 1u64
     g.serial_ctrl = rd8(data, p)
     p += 1u64
+    g.serial_bits = rd8(data, p)
+    p += 1u64
+    g.link_enabled = rd8(data, p) != 0u8
+    p += 1u64
+    g.link_pending = rd8(data, p) != 0u8
+    p += 1u64
+    g.link_master = rd8(data, p) != 0u8
+    p += 1u64
+    g.link_out = rd8(data, p)
+    p += 1u64
+    g.link_timeout = rd32(data, p)
+    p += 4u64
     g.dma_reg = rd8(data, p)
     p += 1u64
     g.dma_src = rd8(data, p)
@@ -2819,6 +3262,18 @@ pub fn Gb.restore_state(mut g: Gb, data: [u8]) -> bool {
     g.win_line = rd8(data, p)
     p += 1u64
     g.stat_line = rd8(data, p) != 0u8
+    p += 1u64
+    g.stat_mode = rd8(data, p)
+    p += 1u64
+    g.ppu_mode3_len = rd16(data, p)
+    p += 2u64
+    g.stat_next_dot = rd16(data, p)
+    p += 2u64
+    g.stat_next_mode = rd8(data, p)
+    p += 1u64
+    g.stat_lyc = rd8(data, p) != 0u8
+    p += 1u64
+    g.ppu_line0 = rd8(data, p) != 0u8
     p += 1u64
     g.frame_count = rd64(data, p)
     p += 8u64

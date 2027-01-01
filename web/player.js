@@ -13,23 +13,160 @@ const gameEl = document.getElementById('game')
 const gctx = gameEl.getContext('2d', { alpha: false })
 const fileInput = document.getElementById('rom-file')
 const savInput = document.getElementById('sav-file')
+const stateInput = document.getElementById('state-file')
+const remapEl = document.getElementById('remap')
 const mobileScreen = document.getElementById('mobile-screen')
 const mobileCtx = mobileScreen ? mobileScreen.getContext('2d', { alpha: false }) : null
 const mobileRomEl = document.getElementById('mobile-rom')
 const mobileBar = document.getElementById('mobile-bar')
 
 // Game Boy button bits on the joypad byte.
-const KEYMAP = {
-  ArrowRight: 0x01,
-  ArrowLeft: 0x02,
-  ArrowUp: 0x04,
-  ArrowDown: 0x08,
-  KeyZ: 0x10,      // A
-  KeyX: 0x20,      // B
-  ShiftLeft: 0x40, // Select
-  ShiftRight: 0x40,
-  Enter: 0x80,     // Start
+const CONTROL_SPEC = [
+  { id: 'right', bit: 0x01, label: 'D-Pad Right', key: 'ArrowRight', pad: 15 },
+  { id: 'left', bit: 0x02, label: 'D-Pad Left', key: 'ArrowLeft', pad: 14 },
+  { id: 'up', bit: 0x04, label: 'D-Pad Up', key: 'ArrowUp', pad: 12 },
+  { id: 'down', bit: 0x08, label: 'D-Pad Down', key: 'ArrowDown', pad: 13 },
+  { id: 'a', bit: 0x10, label: 'A', key: 'KeyZ', pad: 0 },
+  { id: 'b', bit: 0x20, label: 'B', key: 'KeyX', pad: 1 },
+  { id: 'select', bit: 0x40, label: 'Select', key: 'ShiftLeft', pad: 8 },
+  { id: 'start', bit: 0x80, label: 'Start', key: 'Enter', pad: 9 },
+]
+const CONTROLS_KEY = 'bloodboy:controls'
+let controls = loadControls()
+let KEYMAP = {}
+let remapCapture = null
+
+function defaultControls() {
+  const o = {}
+  for (const a of CONTROL_SPEC) o[a.id] = { key: a.key, pad: a.pad }
+  return o
 }
+
+function loadControls() {
+  const o = defaultControls()
+  try {
+    const raw = localStorage.getItem(CONTROLS_KEY)
+    if (raw) {
+      const saved = JSON.parse(raw)
+      for (const a of CONTROL_SPEC) {
+        const v = saved && saved[a.id]
+        if (v && typeof v.key === 'string' && v.key) o[a.id].key = v.key
+        if (v && Number.isInteger(v.pad) && v.pad >= 0 && v.pad < 32) o[a.id].pad = v.pad
+      }
+    }
+  } catch {}
+  return o
+}
+
+function saveControls() {
+  try { localStorage.setItem(CONTROLS_KEY, JSON.stringify(controls)) } catch {}
+}
+
+function rebuildKeymap() {
+  const m = {}
+  for (const a of CONTROL_SPEC) {
+    const k = controls[a.id] && controls[a.id].key
+    if (k) m[k] = a.bit
+  }
+  if (controls.select && controls.select.key === 'ShiftLeft') m.ShiftRight = 0x40
+  KEYMAP = m
+}
+rebuildKeymap()
+
+function keyLabel(code) {
+  if (!code) return 'NONE'
+  return String(code).replace(/^Key/, '').replace(/^Digit/, '').replace(/^Arrow/, '').toUpperCase()
+}
+
+function isRemapOpen() {
+  return !!remapEl && !remapEl.hidden
+}
+
+function renderRemap() {
+  const rows = document.getElementById('remap-rows')
+  if (!rows) return
+  rows.textContent = ''
+  for (const a of CONTROL_SPEC) {
+    const row = document.createElement('div')
+    row.className = 'row'
+    const name = document.createElement('span')
+    name.textContent = a.label
+    const kb = document.createElement('button')
+    kb.type = 'button'
+    const capturingKey = remapCapture && remapCapture.id === a.id && remapCapture.type === 'key'
+    kb.textContent = capturingKey ? 'PRESS KEY...' : keyLabel(controls[a.id].key)
+    if (capturingKey) kb.classList.add('capturing')
+    kb.addEventListener('click', () => {
+      remapCapture = { id: a.id, type: 'key' }
+      held.clear()
+      pendingMask = 0
+      syncButtons()
+      renderRemap()
+    })
+    const pad = document.createElement('button')
+    pad.type = 'button'
+    const capturingPad = remapCapture && remapCapture.id === a.id && remapCapture.type === 'pad'
+    pad.textContent = capturingPad ? 'PRESS BUTTON...' : `PAD ${controls[a.id].pad}`
+    if (capturingPad) pad.classList.add('capturing')
+    pad.addEventListener('click', () => {
+      remapCapture = { id: a.id, type: 'pad' }
+      held.clear()
+      pendingMask = 0
+      syncButtons()
+      renderRemap()
+    })
+    row.appendChild(name)
+    row.appendChild(kb)
+    row.appendChild(pad)
+    rows.appendChild(row)
+  }
+}
+
+function openRemap() {
+  if (!remapEl) return
+  remapEl.hidden = false
+  remapCapture = null
+  held.clear()
+  padMask = 0
+  pendingMask = 0
+  syncButtons()
+  renderRemap()
+}
+
+function closeRemap() {
+  if (!remapEl) return
+  remapCapture = null
+  remapEl.hidden = true
+  syncButtons()
+}
+
+function captureKey(code) {
+  if (!remapCapture || remapCapture.type !== 'key') return
+  controls[remapCapture.id].key = code
+  saveControls()
+  rebuildKeymap()
+  remapCapture = null
+  renderRemap()
+}
+
+function capturePad(idx) {
+  if (!remapCapture || remapCapture.type !== 'pad') return
+  controls[remapCapture.id].pad = idx
+  saveControls()
+  remapCapture = null
+  renderRemap()
+}
+
+const remapCloseBtn = document.getElementById('remap-close')
+if (remapCloseBtn) remapCloseBtn.addEventListener('click', closeRemap)
+const remapResetBtn = document.getElementById('remap-reset')
+if (remapResetBtn) remapResetBtn.addEventListener('click', () => {
+  controls = defaultControls()
+  saveControls()
+  rebuildKeymap()
+  remapCapture = null
+  renderRemap()
+})
 
 const held = new Set()
 let buttons = 0
@@ -68,23 +205,30 @@ function syncButtons() {
   buttons = heldMask | pendingMask | padMask | touchMask()
 }
 
-// Standard-mapping gamepads: A/B, Start/Select, D-pad and left stick.
+// Gamepads with remappable button indices (default standard mapping) and stick.
+let lastPadButtons = new Set()
 function pollGamepads() {
   let mask = 0
   try {
     const pads = navigator.getGamepads ? navigator.getGamepads() : []
+    const currentButtons = new Set()
     for (const gp of pads) {
       if (!gp || !gp.connected) continue
       const b = gp.buttons || []
       const pressed = i => !!(b[i] && (b[i].pressed || b[i].value > 0.5))
-      if (pressed(0)) mask |= 0x10
-      if (pressed(1)) mask |= 0x20
-      if (pressed(8) || pressed(4)) mask |= 0x40
-      if (pressed(9) || pressed(6)) mask |= 0x80
-      if (pressed(12)) mask |= 0x04
-      if (pressed(13)) mask |= 0x08
-      if (pressed(14)) mask |= 0x02
-      if (pressed(15)) mask |= 0x01
+      if (isRemapOpen()) {
+        for (let i = 0; i < b.length; i++) {
+          if (pressed(i)) {
+            currentButtons.add(i)
+            if (!lastPadButtons.has(i) && remapCapture && remapCapture.type === 'pad') capturePad(i)
+          }
+        }
+        continue
+      }
+      for (const a of CONTROL_SPEC) {
+        const idx = controls[a.id] ? controls[a.id].pad : -1
+        if (idx >= 0 && pressed(idx)) mask |= a.bit
+      }
       const ax = (gp.axes && gp.axes[0]) || 0
       const ay = (gp.axes && gp.axes[1]) || 0
       if (ax < -0.5) mask |= 0x02
@@ -92,7 +236,9 @@ function pollGamepads() {
       if (ay < -0.5) mask |= 0x04
       if (ay > 0.5) mask |= 0x08
     }
+    lastPadButtons = currentButtons
   } catch {}
+  if (isRemapOpen()) mask = 0
   if (mask !== padMask) {
     pendingMask |= mask & ~padMask
     padMask = mask
@@ -150,15 +296,37 @@ function isTypingTarget(target) {
 }
 
 window.addEventListener('keydown', e => {
+  if (remapCapture) {
+    e.preventDefault()
+    if (e.code === 'Escape') {
+      remapCapture = null
+      renderRemap()
+      return
+    }
+    if (remapCapture.type === 'key') captureKey(e.code)
+    return
+  }
+  if (e.code === 'Escape' && isRemapOpen()) {
+    closeRemap()
+    return
+  }
   if (e.ctrlKey || e.metaKey || e.altKey) return
+  if (/^F[1-4]$/.test(e.code)) {
+    e.preventDefault()
+    const slot = Number(e.code.slice(1))
+    setStateSlot(slot)
+    if (e.shiftKey) loadState(slot)
+    else saveState(slot)
+    return
+  }
   if (e.code === 'F5') {
     e.preventDefault()
-    saveState()
+    saveState(stateSlot)
     return
   }
   if (e.code === 'F9') {
     e.preventDefault()
-    loadState()
+    loadState(stateSlot)
     return
   }
   if (e.code === 'Tab') {
@@ -241,7 +409,7 @@ let started = false
 // fall back to a ScriptProcessor. The AudioContext starts on the first gesture.
 // ---------------------------------------------------------------------------
 const AUDIO_CAP = 32768 // i16 values (16384 stereo frames)
-const AUDIO_RING = 16384
+const AUDIO_RING = 4096
 const ringL = new Float32Array(AUDIO_RING)
 const ringR = new Float32Array(AUDIO_RING)
 let ringRead = 0
@@ -252,19 +420,30 @@ let lastR = 0
 let audio = null
 let audioPeak = 0
 let audioStats = { queued: 0, peak: 0 }
+let scriptAcc = 1
+let audioPrimed = false
 
 function startScriptProcessor(a) {
   if (!a || a.proc || a.worklet) return
   const proc = a.ctx.createScriptProcessor(1024, 0, 2)
+  const step = 44100 / (a.ctx.sampleRate || 44100)
+  scriptAcc = 0
   proc.onaudioprocess = e => {
     const l = e.outputBuffer.getChannelData(0)
     const r = e.outputBuffer.getChannelData(1)
     for (let i = 0; i < l.length; i++) {
       if (ringCount > 0) {
-        lastL = ringL[ringRead]
-        lastR = ringR[ringRead]
-        ringRead = (ringRead + 1) % AUDIO_RING
-        ringCount--
+        scriptAcc += step
+        while (scriptAcc >= 1 && ringCount > 0) {
+          lastL = ringL[ringRead]
+          lastR = ringR[ringRead]
+          ringRead = (ringRead + 1) % AUDIO_RING
+          ringCount--
+          scriptAcc -= 1
+        }
+        if (ringCount === 0) scriptAcc = 0
+      } else {
+        scriptAcc = 0
       }
       l[i] = lastL
       r[i] = lastR
@@ -281,12 +460,20 @@ function ensureAudio() {
   }
   const AC = window.AudioContext || window.webkitAudioContext
   if (!AC) return null
-  const ctx = new AC()
+  let ctx
+  try {
+    // The core outputs 44.1 kHz; ask for the same rate with low interaction latency.
+    ctx = new AC({ sampleRate: 44100, latencyHint: 'interactive' })
+  } catch {
+    try { ctx = new AC({ latencyHint: 'interactive' }) } catch { ctx = new AC() }
+  }
   const gain = ctx.createGain()
   gain.gain.value = mutedState ? 0 : 0.7
   gain.connect(ctx.destination)
   const a = { ctx, gain, proc: null, worklet: null }
   audio = a
+  audioPrimed = false
+  try { if (typeof ex.gb_audio_clear === 'function') ex.gb_audio_clear(handle) } catch {}
   if (ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function' && typeof AudioWorkletNode === 'function') {
     ctx.audioWorklet.addModule('audio-worklet.js').then(() => {
       if (audio !== a || a.worklet) return
@@ -305,6 +492,8 @@ function ensureAudio() {
         }
         node.connect(gain)
         a.worklet = node
+        audioPrimed = false
+        try { if (typeof ex.gb_audio_clear === 'function') ex.gb_audio_clear(handle) } catch {}
         setInterval(() => {
           if (audio && audio.worklet) audio.worklet.port.postMessage({ type: 'stats' })
         }, 200)
@@ -329,6 +518,10 @@ function drainAudio() {
   if (!audioPtr || !audio || typeof ex.gb_audio_read !== 'function') return
   // Wait for the worklet/processor so no samples are dropped while it loads.
   if (!audio.worklet && !audio.proc) return
+  if (!audioPrimed) {
+    audioPrimed = true
+    try { if (typeof ex.gb_audio_clear === 'function') ex.gb_audio_clear(handle) } catch {}
+  }
   const n = ex.gb_audio_read(handle, audioPtr, AUDIO_CAP) >>> 0
   if (n < 2) return
   const view = new Int16Array(ex.memory.buffer, audioPtr, n & ~1)
@@ -347,11 +540,15 @@ function drainAudio() {
     audio.worklet.port.postMessage({ type: 'samples', l, r }, [l.buffer, r.buffer])
     return
   }
-  for (let i = 0; i + 1 < view.length && ringCount < AUDIO_RING; i += 2) {
+  for (let i = 0; i + 1 < view.length; i += 2) {
     const l = view[i] / 32768
     const r = view[i + 1] / 32768
     const peak = Math.max(Math.abs(l), Math.abs(r))
     if (peak > audioPeak) audioPeak = peak
+    if (ringCount >= AUDIO_RING) {
+      ringRead = (ringRead + 1) % AUDIO_RING
+      ringCount--
+    }
     ringL[ringWrite] = l
     ringR[ringWrite] = r
     ringWrite = (ringWrite + 1) % AUDIO_RING
@@ -359,13 +556,31 @@ function drainAudio() {
   }
 }
 
+function audioLatency() {
+  if (!audio) return { latencyMs: null, queuedMs: null, baseMs: null, outputMs: null }
+  const worklet = !!audio.worklet
+  const queued = worklet ? audioStats.queued : ringCount
+  const ctx = audio.ctx
+  const sr = ctx.sampleRate || 44100
+  const base = ctx.baseLatency || 0
+  const out = ctx.outputLatency || 0
+  const queuedMs = queued / sr * 1000
+  return {
+    latencyMs: Math.round((queuedMs + (base + out) * 1000) * 10) / 10,
+    queuedMs: Math.round(queuedMs * 10) / 10,
+    baseMs: Math.round(base * 10000) / 10,
+    outputMs: Math.round(out * 10000) / 10,
+  }
+}
+
 window.__bloodboyDebug = {
   audio() {
-    if (!audio) return { state: 'none', queued: ringCount, peak: audioPeak, mode: 'none', muted: mutedState, gain: 0.7 }
+    const lat = audioLatency()
+    if (!audio) return { state: 'none', queued: ringCount, peak: audioPeak, mode: 'none', muted: mutedState, gain: 0.7, latencyMs: null }
     const worklet = !!audio.worklet
     const queued = worklet ? audioStats.queued : ringCount
     const peak = worklet ? Math.max(audioPeak, audioStats.peak) : audioPeak
-    return { state: audio.ctx.state, queued, peak, mode: worklet ? 'worklet' : 'script', muted: mutedState, gain: audio.gain.gain.value }
+    return { state: audio.ctx.state, queued, peak, mode: worklet ? 'worklet' : 'script', muted: mutedState, gain: audio.gain.gain.value, sampleRate: audio.ctx.sampleRate, ...lat }
   },
   save() {
     let stored = false
@@ -390,13 +605,33 @@ window.__bloodboyDebug = {
     return b ? Array.from(b) : null
   },
   stateSlot() {
-    let saved = false, bytes = 0
-    try {
-      const raw = currentRomName ? localStorage.getItem(STATE_PREFIX + currentRomName) : null
-      if (raw) { saved = true; bytes = atob(raw).length }
-    } catch {}
-    return { rom: currentRomName, saved, bytes }
+    const slots = []
+    for (let s = 1; s <= STATE_SLOTS; s++) {
+      let saved = false, bytes = 0
+      try {
+        const raw = currentRomName ? localStorage.getItem(stateKey(currentRomName, s)) : null
+        if (raw) { saved = true; bytes = atob(raw).length }
+      } catch {}
+      slots.push({ slot: s, saved, bytes })
+    }
+    let auto = false
+    try { auto = !!(currentRomName && localStorage.getItem(autoKey(currentRomName))) } catch {}
+    const cur = slots[stateSlot - 1] || { saved: false, bytes: 0 }
+    return { rom: currentRomName, slot: stateSlot, saved: cur.saved, bytes: cur.bytes, slots, auto }
   },
+  controls() {
+    return { keymap: { ...KEYMAP }, controls: JSON.parse(JSON.stringify(controls)), remapOpen: isRemapOpen() }
+  },
+  link() {
+    let pending = 0
+    try { if (started && typeof ex.gb_link_pending === 'function') pending = ex.gb_link_pending(handle) >>> 0 } catch {}
+    return { enabled: linkOn, pending, channel: !!linkChannel, stats: { ...linkStats } }
+  },
+  saveState(slot) { return saveState(slot || stateSlot) },
+  loadState(slot) { return loadState(slot || stateSlot) },
+  exportState() { return exportState() },
+  setStateSlot(slot) { setStateSlot(slot); return stateSlot },
+  saveNow() { saveAutoState(); return true },
 }
 
 function setError(message) {
@@ -584,58 +819,62 @@ function seedRtcFromDevice() {
 }
 
 // ---------------------------------------------------------------------------
-// Save states: one quick slot per ROM in localStorage, F5 saves and F9 loads.
-// The core exposes the full serialized state through gb_state_save / gb_state_load.
+// Save states: four quick slots per ROM in localStorage, plus file export/import
+// and an automatic close-time slot. F5/F9 use the current slot, F1-F4 save that
+// slot and Shift+F1-F4 load it. The core exposes the full state via gb_state_save.
 // ---------------------------------------------------------------------------
 const STATE_PREFIX = 'bloodboy:state:'
 const STATE_MAX = 262144
+const STATE_SLOTS = 4
+let stateSlot = 1
+try {
+  const savedSlot = parseInt(localStorage.getItem('bloodboy:slot') || '1', 10)
+  if (savedSlot >= 1 && savedSlot <= STATE_SLOTS) stateSlot = savedSlot
+} catch {}
 
-function saveState() {
-  if (!started || !currentRomName) return false
+function stateKey(rom, slot) {
+  return `${STATE_PREFIX}${rom}:${slot}`
+}
+
+function autoKey(rom) {
+  return `${STATE_PREFIX}${rom}:auto`
+}
+
+function setStateSlot(slot) {
+  if (slot < 1 || slot > STATE_SLOTS) return
+  stateSlot = slot
+  try { localStorage.setItem('bloodboy:slot', String(slot)) } catch {}
+  try { if (started && typeof ex.gb_set_state_slot === 'function') ex.gb_set_state_slot(handle, slot) } catch {}
+  refreshMobileUI()
+}
+
+function readStateBytes() {
+  if (!started || !currentRomName) return null
   if (typeof ex.gb_state_save !== 'function') {
     setError('Save states are not available in this build.')
-    return false
+    return null
   }
   const ptr = ex.blood_alloc(STATE_MAX, 16) >>> 0
   if (!ptr) {
     setError('Out of Wasm memory while saving state.')
-    return false
+    return null
   }
   try {
     const n = ex.gb_state_save(handle, ptr, STATE_MAX) >>> 0
     if (!n) {
       setError('Could not save state.')
-      return false
+      return null
     }
-    const bytes = new Uint8Array(ex.memory.buffer, ptr, n).slice()
-    localStorage.setItem(STATE_PREFIX + currentRomName, bytesToBase64(bytes))
-    setError('')
-    const st = document.getElementById('status')
-    if (st) st.textContent = `Saved state (${n} bytes)`
-    return true
-  } catch (err) {
-    setError(`Could not save state: ${err?.message ?? err}`)
-    return false
+    return new Uint8Array(ex.memory.buffer, ptr, n).slice()
   } finally {
     ex.blood_free(ptr, STATE_MAX)
   }
 }
 
-function loadState() {
-  if (!started || !currentRomName) return false
+function applyStateBytes(bytes) {
+  if (!started || !currentRomName || !bytes) return false
   if (typeof ex.gb_state_load !== 'function') {
     setError('Save states are not available in this build.')
-    return false
-  }
-  let raw = null
-  try { raw = localStorage.getItem(STATE_PREFIX + currentRomName) } catch {}
-  if (!raw) {
-    setError('No save state for this ROM yet.')
-    return false
-  }
-  let bytes
-  try { bytes = base64ToBytes(raw) } catch {
-    setError('The save state is corrupted.')
     return false
   }
   if (!bytes.length || bytes.length > STATE_MAX) {
@@ -657,11 +896,117 @@ function loadState() {
     lastRunning = null
     refreshMobileUI()
     refreshUI(true)
-    const st = document.getElementById('status')
-    if (st) st.textContent = 'Loaded state'
     return true
   } finally {
     ex.blood_free(ptr, bytes.length)
+  }
+}
+
+function saveState(slot = stateSlot) {
+  if (!started || !currentRomName) return false
+  try {
+    const bytes = readStateBytes()
+    if (!bytes) return false
+    localStorage.setItem(stateKey(currentRomName, slot), bytesToBase64(bytes))
+    setError('')
+    const st = document.getElementById('status')
+    if (st) st.textContent = `Saved state slot ${slot} (${bytes.length} bytes)`
+    return true
+  } catch (err) {
+    setError(`Could not save state: ${err?.message ?? err}`)
+    return false
+  }
+}
+
+function loadState(slot = stateSlot) {
+  if (!started || !currentRomName) return false
+  let raw = null
+  try {
+    raw = localStorage.getItem(stateKey(currentRomName, slot))
+    if (!raw && slot === 1) raw = localStorage.getItem(STATE_PREFIX + currentRomName)
+  } catch {}
+  if (!raw) {
+    setError(`No save state in slot ${slot} for this ROM yet.`)
+    return false
+  }
+  let bytes
+  try { bytes = base64ToBytes(raw) } catch {
+    setError('The save state is corrupted.')
+    return false
+  }
+  if (!applyStateBytes(bytes)) return false
+  const st = document.getElementById('status')
+  if (st) st.textContent = `Loaded state slot ${slot}`
+  return true
+}
+
+function exportState() {
+  if (!started || !currentRomName) return false
+  try {
+    const bytes = readStateBytes()
+    if (!bytes) return false
+    setError('')
+    const base = currentRomName.replace(/\.[^.]+$/, '') || 'state'
+    const blob = new Blob([bytes], { type: 'application/octet-stream' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${base}.slot${stateSlot}.state`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 2000)
+    const st = document.getElementById('status')
+    if (st) st.textContent = `Exported state slot ${stateSlot}`
+    return true
+  } catch (err) {
+    setError(`Could not export state: ${err?.message ?? err}`)
+    return false
+  }
+}
+
+function importStateFile(file) {
+  if (!file || !started || !currentRomName) return
+  const reader = new FileReader()
+  reader.onload = () => {
+    try {
+      const bytes = new Uint8Array(reader.result)
+      if (!applyStateBytes(bytes)) return
+      try { localStorage.setItem(stateKey(currentRomName, stateSlot), bytesToBase64(bytes)) } catch {}
+      const st = document.getElementById('status')
+      if (st) st.textContent = `Imported ${file.name} -> slot ${stateSlot}`
+    } catch (err) {
+      setError(`Could not import ${file.name}: ${err?.message ?? err}`)
+    }
+  }
+  reader.onerror = () => setError(`Could not read ${file.name}`)
+  reader.readAsArrayBuffer(file)
+}
+
+function saveAutoState() {
+  if (!started || !currentRomName) return
+  if (localStorage.getItem('bloodboy:autosave') === '0') return
+  try {
+    const bytes = readStateBytes()
+    if (!bytes) return
+    localStorage.setItem(autoKey(currentRomName), bytesToBase64(bytes))
+  } catch {}
+}
+
+function restoreAutoState() {
+  if (!started || !currentRomName) return false
+  if (localStorage.getItem('bloodboy:autosave') === '0') return false
+  let raw = null
+  try { raw = localStorage.getItem(autoKey(currentRomName)) } catch {}
+  if (!raw) return false
+  try {
+    const bytes = base64ToBytes(raw)
+    if (!applyStateBytes(bytes)) return false
+    const st = document.getElementById('status')
+    if (st) st.textContent = 'Resumed auto-save'
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -709,10 +1054,14 @@ function flushSave() {
   }
 }
 
-window.addEventListener('pagehide', flushSave)
-window.addEventListener('beforeunload', flushSave)
+function saveOnClose() {
+  flushSave()
+  saveAutoState()
+}
+window.addEventListener('pagehide', saveOnClose)
+window.addEventListener('beforeunload', saveOnClose)
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') flushSave()
+  if (document.visibilityState === 'hidden') saveOnClose()
 })
 
 function applyMute(m) {
@@ -747,6 +1096,9 @@ function refreshMobileUI() {
   if (currentRomName && mobileRomEl && mobileRomEl.textContent !== currentRomName.toUpperCase()) {
     mobileRomEl.textContent = currentRomName.toUpperCase()
   }
+  const slotBtn = mobileBar.querySelector('[data-mact="slot"]')
+  const slotText = `SLOT ${stateSlot}`
+  if (slotBtn && slotBtn.textContent !== slotText) slotBtn.textContent = slotText
 }
 
 if (mobileBar) {
@@ -774,10 +1126,24 @@ if (mobileBar) {
       savInput.value = ''
       savInput.click()
     } else if (act === 'save_state') {
-      saveState()
+      saveState(stateSlot)
     } else if (act === 'load_state') {
-      loadState()
+      loadState(stateSlot)
+    } else if (act === 'slot') {
+      setStateSlot(stateSlot >= STATE_SLOTS ? 1 : stateSlot + 1)
+    } else if (act === 'export_state') {
+      exportState()
+    } else if (act === 'import_state') {
+      if (stateInput) { stateInput.value = ''; stateInput.click() }
+    } else if (act === 'fullscreen') {
+      toggleFullscreen()
     }
+  })
+}
+if (stateInput) {
+  stateInput.addEventListener('change', () => {
+    const file = stateInput.files && stateInput.files[0]
+    if (file) importStateFile(file)
   })
 }
 if (savInput) {
@@ -785,6 +1151,104 @@ if (savInput) {
     const file = savInput.files && savInput.files[0]
     if (file) importSaveFile(file)
   })
+}
+
+function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {})
+    } else if (document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(err => setError(`Fullscreen failed: ${err?.message ?? err}`))
+    } else {
+      setError('Fullscreen is not supported by this browser.')
+    }
+  } catch (err) {
+    setError(`Fullscreen failed: ${err?.message ?? err}`)
+  }
+}
+document.addEventListener('fullscreenchange', () => {
+  applyLayout()
+  requestAnimationFrame(applyLayout)
+})
+
+function updateAppCache() {
+  const st = document.getElementById('status')
+  if (st) st.textContent = 'Updating app cache...'
+  if (typeof window.bloodboyRefreshCache === 'function') window.bloodboyRefreshCache()
+  else location.reload()
+}
+
+// ---------------------------------------------------------------------------
+// Local link cable: BroadcastChannel between two BLOODBOY tabs on this origin.
+// ---------------------------------------------------------------------------
+let linkOn = false
+let linkChannel = null
+let linkRequest = null
+let linkRequestId = 0
+let linkStats = { sent: 0, acks: 0, recv: 0 }
+
+function onLinkMessage(event) {
+  const m = event.data
+  if (!m || !started || !ex) return
+  try {
+    if (m.type === 'req') {
+      if (typeof ex.gb_link_pending !== 'function' || ex.gb_link_pending(handle) !== 1) return
+      const out = ex.gb_link_out(handle) >>> 0
+      if (ex.gb_link_deliver(handle, m.out & 0xFF)) {
+        linkStats.recv++
+        linkChannel.postMessage({ type: 'ack', id: m.id, out })
+      }
+    } else if (m.type === 'ack') {
+      if (!linkRequest || linkRequest.id !== m.id) return
+      if (typeof ex.gb_link_pending !== 'function' || ex.gb_link_pending(handle) !== 2) return
+      if (ex.gb_link_deliver(handle, m.out & 0xFF)) { linkStats.acks++; linkRequest = null }
+    }
+  } catch (err) {
+    console.warn('BLOODBOY link message failed:', err)
+  }
+}
+
+function setLinkMode(on) {
+  if (linkOn === on) {
+    try { if (started && typeof ex.gb_set_link === 'function') ex.gb_set_link(handle, on) } catch {}
+    return
+  }
+  linkOn = on
+  linkRequest = null
+  linkStats = { sent: 0, acks: 0, recv: 0 }
+  try { if (started && typeof ex.gb_set_link === 'function') ex.gb_set_link(handle, on) } catch {}
+  if (on) {
+    if (typeof BroadcastChannel === 'function') {
+      linkChannel = new BroadcastChannel('bloodboy-link-v1')
+      linkChannel.onmessage = onLinkMessage
+    } else {
+      setError('Link cable needs BroadcastChannel support in this browser.')
+    }
+  } else if (linkChannel) {
+    try { linkChannel.close() } catch {}
+    linkChannel = null
+  }
+}
+
+function syncLink() {
+  if (!started || !ex) return
+  let want = false
+  try { if (typeof ex.gb_link_on === 'function') want = !!ex.gb_link_on(handle) } catch {}
+  setLinkMode(want)
+  if (!linkOn || !linkChannel) return
+  try {
+    const pending = typeof ex.gb_link_pending === 'function' ? (ex.gb_link_pending(handle) >>> 0) : 0
+    if (pending === 2) {
+      if (!linkRequest) {
+        linkRequestId = (linkRequestId + 1) >>> 0
+        linkRequest = { id: linkRequestId, out: ex.gb_link_out(handle) & 0xFF }
+      }
+      linkStats.sent++
+      linkChannel.postMessage({ type: 'req', id: linkRequest.id, out: linkRequest.out })
+    } else {
+      linkRequest = null
+    }
+  } catch (err) {}
 }
 
 function readAndLoad(file) {
@@ -834,6 +1298,8 @@ function loadRomBytes(bytes, name) {
     refreshMobileUI()
     document.title = `BLOODBOY · ${name}`
     refreshUI(true)
+    restoreAutoState()
+    if (typeof ex.gb_state_slot === 'function') ex.gb_set_state_slot(handle, stateSlot)
   } finally {
     ex.blood_free(dataPtr, bytes.length)
     ex.blood_free(namePtr, Math.max(nameBytes.length, 1))
@@ -897,10 +1363,26 @@ function frame(now) {
       savInput.value = ''
       savInput.click()
     }
-    if (typeof ex.gb_take_save_state_request === 'function' && ex.gb_take_save_state_request(handle)) saveState()
-    if (typeof ex.gb_take_load_state_request === 'function' && ex.gb_take_load_state_request(handle)) loadState()
+    if (typeof ex.gb_take_save_state_request === 'function' && ex.gb_take_save_state_request(handle)) saveState(stateSlot)
+    if (typeof ex.gb_take_load_state_request === 'function' && ex.gb_take_load_state_request(handle)) loadState(stateSlot)
+    if (typeof ex.gb_take_export_state_request === 'function' && ex.gb_take_export_state_request(handle)) exportState()
+    if (typeof ex.gb_take_import_state_request === 'function' && ex.gb_take_import_state_request(handle)) {
+      if (stateInput) { stateInput.value = ''; stateInput.click() }
+    }
+    if (typeof ex.gb_take_fullscreen_request === 'function' && ex.gb_take_fullscreen_request(handle)) toggleFullscreen()
+    if (typeof ex.gb_take_remap_request === 'function' && ex.gb_take_remap_request(handle)) openRemap()
+    if (typeof ex.gb_take_update_request === 'function' && ex.gb_take_update_request(handle)) updateAppCache()
+    if (typeof ex.gb_state_slot === 'function') {
+      const uiSlot = ex.gb_state_slot(handle) >>> 0
+      if (uiSlot >= 1 && uiSlot <= STATE_SLOTS && uiSlot !== stateSlot) {
+        stateSlot = uiSlot
+        try { localStorage.setItem('bloodboy:slot', String(stateSlot)) } catch {}
+      }
+    }
+    syncLink()
     flags = ex.gb_step_render(handle, now, buttons, fbPtr, FB_BYTES) >>> 0
     syncModelState()
+    syncLink()
     drainAudio()
     if (flags & 8) {
       framesRun++

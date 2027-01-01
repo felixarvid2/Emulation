@@ -89,6 +89,44 @@
     font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
     z-index: 50;
   }
+  #remap {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgba(5, 3, 4, 0.78);
+    z-index: 70;
+  }
+  #remap[hidden] { display: none; }
+  #remap .card {
+    width: min(560px, calc(100vw - 24px));
+    max-height: calc(100svh - 24px);
+    overflow: auto;
+    padding: 16px;
+    border-radius: 16px;
+    border: 1px solid #5a343c;
+    background: #140c0f;
+    color: #f6eae5;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.75);
+    font: 13px/1.35 system-ui, sans-serif;
+  }
+  #remap .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  #remap .head strong { color: #ff8a8e; letter-spacing: 1px; font-size: 12px; }
+  #remap .row { display: grid; grid-template-columns: 1fr 1.2fr 1fr; gap: 6px; margin: 5px 0; align-items: center; }
+  #remap .row.header { color: #a98f8a; font-size: 10px; letter-spacing: 1px; text-transform: uppercase; }
+  #remap button {
+    min-height: 34px;
+    border-radius: 8px;
+    border: 1px solid #3d272d;
+    background: #20161a;
+    color: #f6eae5;
+    font: 700 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    cursor: pointer;
+  }
+  #remap button:hover { border-color: #e5383b; }
+  #remap button.capturing { background: #e5383b; color: #1e0408; border-color: #ff8a8e; }
+  #remap .foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+  #remap .hint { color: #a98f8a; font-size: 11px; margin: 10px 0 0; }
   #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   /* On-screen controls for phones and tablets. Hidden on desktop. */
   #touch {
@@ -226,6 +264,10 @@
       <button type="button" data-mact="import">IMPORT .SAV</button>
       <button type="button" data-mact="save_state">SAVE STATE</button>
       <button type="button" data-mact="load_state">LOAD STATE</button>
+      <button type="button" data-mact="slot">SLOT 1</button>
+      <button type="button" data-mact="export_state">EXPORT STATE</button>
+      <button type="button" data-mact="import_state">IMPORT STATE</button>
+      <button type="button" data-mact="fullscreen">FULLSCREEN</button>
     </div>
   </div>
   <div id="touch" aria-hidden="true">
@@ -245,9 +287,19 @@
     </div>
   </div>
   <span id="status" role="status"></span>
+  <div id="remap" hidden>
+    <div class="card">
+      <div class="head"><strong>CONTROLS</strong><button type="button" id="remap-close">CLOSE</button></div>
+      <div class="row header"><span>Action</span><span>Keyboard</span><span>Gamepad</span></div>
+      <div id="remap-rows"></div>
+      <div class="foot"><button type="button" id="remap-reset">RESET DEFAULTS</button></div>
+      <p class="hint">Click a keyboard or gamepad cell, then press the new key or button. Esc cancels.</p>
+    </div>
+  </div>
   <p id="error" role="alert" hidden></p>
   <input id="rom-file" type="file" accept=".gb,.gbc,application/octet-stream" hidden>
   <input id="sav-file" type="file" accept=".sav,.bin,application/octet-stream" hidden>
+  <input id="state-file" type="file" accept=".state,.bin,application/octet-stream" hidden>
   <script type="module" src="player.js"></script>
   <script type="module" src="host.js"></script>
 </body>
