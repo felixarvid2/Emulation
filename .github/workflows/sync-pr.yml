@@ -1,0 +1,50 @@
+name: Sync PR files
+
+on:
+  push:
+    branches: [freebuff/browser-tests]
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Apply PR source and rebuild wasm
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Blood 0.0.29
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
+        with:
+          version: '0.0.29'
+      - name: Install LLVM 19
+        run: |
+          if ! command -v clang-19 >/dev/null 2>&1 || ! (command -v wasm-ld-19 >/dev/null 2>&1 || [ -x /usr/lib/llvm-19/bin/wasm-ld ]); then
+            sudo apt-get update
+            sudo apt-get install -y clang-19 lld-19 || {
+              curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+              echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm19.list
+              sudo apt-get update
+              sudo apt-get install -y clang-19 lld-19
+            }
+          fi
+          CC="$(command -v clang-19 || true)"
+          if [ -z "$CC" ]; then CC=/usr/lib/llvm-19/bin/clang; fi
+          LD="$(command -v wasm-ld-19 || true)"
+          if [ -z "$LD" ]; then LD=/usr/lib/llvm-19/bin/wasm-ld; fi
+          echo "BLOOD_CC=$CC" >> "$GITHUB_ENV"
+          echo "BLOOD_WASM_LD=$LD" >> "$GITHUB_ENV"
+      - name: Fetch packages
+        run: blood pkg fetch
+      - name: Apply source patch and build wasm
+        run: |
+          curl -fsSL -o /tmp/pr.patch.gz https://envs.sh/VZ0ZdUgp.gz
+          gzip -dc /tmp/pr.patch.gz > /tmp/pr.patch
+          git apply /tmp/pr.patch
+          blood build bloodboy.app --cdylib --target wasm32-unknown-unknown -o web/surface.wasm
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Apply emulator, UI and test updates; rebuild wasm"
+          git push
