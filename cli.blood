@@ -45,15 +45,22 @@ pub fn main() -> u8 {
         let raw_args = std.os.args()
         let args: Vec<str> = []
         let force_dmg = false
-        for a in raw_args {
+        let model_name = ""
+        let ai = 0u64
+        while ai < raw_args.len() {
+            let a = raw_args[ai]
             if a == "--dmg" {
                 force_dmg = true
+            } else if a == "--model" && ai + 1u64 < raw_args.len() {
+                model_name = raw_args[ai + 1u64].clone()
+                ai += 1u64
             } else {
                 args.push(a.clone())
             }
+            ai += 1u64
         }
         if args.len() < 1u64 {
-            let _ = say("usage: bloodboy-cli [--dmg] <rom.gb> [max_frames] [screenshot.ppm]\n") ?? ()
+            let _ = say("usage: bloodboy-cli [--dmg] [--model dmg|dmg0|mgb|sgb|sgb2|cgb] <rom.gb> [max_frames] [screenshot.ppm]\n") ?? ()
             return 1u8
         }
         let path = args[0]
@@ -69,6 +76,12 @@ pub fn main() -> u8 {
         }
         let g = bloodboy.gb.Gb.from_rom(bytes)
         if force_dmg { g.force_dmg() }
+        if model_name == "dmg" { g.set_model(bloodboy.gb.Model.Dmg) }
+        if model_name == "dmg0" { g.set_model(bloodboy.gb.Model.Dmg0) }
+        if model_name == "mgb" { g.set_model(bloodboy.gb.Model.Mgb) }
+        if model_name == "sgb" { g.set_model(bloodboy.gb.Model.Sgb) }
+        if model_name == "sgb2" { g.set_model(bloodboy.gb.Model.Sgb2) }
+        if model_name == "cgb" { g.set_model(bloodboy.gb.Model.Cgb) }
         // Battery save: use <rom>.sav next to the ROM file.
         let sav_path = "${path}.sav"
         let has_sav = g.has_battery_save() && g.save_size() > 0u64
@@ -112,7 +125,7 @@ pub fn main() -> u8 {
                 }
             }
         }
-        let hw = if g.is_cgb() { "CGB" } else { "DMG" }
+        let hw = if g.is_cgb() { "CGB" } else if g.hw_model() == bloodboy.gb.Model.Dmg0 { "DMG0" } else if g.hw_model() == bloodboy.gb.Model.Mgb { "MGB" } else if g.hw_model() == bloodboy.gb.Model.Sgb { "SGB" } else if g.hw_model() == bloodboy.gb.Model.Sgb2 { "SGB2" } else { "DMG" }
         let _ = say("title: ${g.title}  hw: ${hw}\n") ?? ()
         let frames = 0u64
         let done = false

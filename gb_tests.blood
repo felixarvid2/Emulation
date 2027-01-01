@@ -633,6 +633,58 @@ test "model toggle only for cgb cartridges" {
     assert g.is_cgb()
 }
 
+test "model boot values for dmg0 mgb sgb and sgb2" {
+    let d0 = blank_gb()
+    d0.set_model(Model.Dmg0)
+    assert d0.hw_model() == Model.Dmg0
+    assert d0.cpu.a == 0x01u8
+    assert d0.cpu.f == 0x00u8
+    assert d0.cpu.b == 0xFFu8
+    assert d0.cpu.c == 0x13u8
+    assert d0.cpu.e == 0xC1u8
+    assert d0.cpu.h == 0x84u8
+    assert d0.cpu.l == 0x03u8
+    assert d0.read8(0xFF04u16) == 0x18u8
+    assert d0.read8(0xFF00u16) == 0xCFu8
+    let mgb = blank_gb()
+    mgb.set_model(Model.Mgb)
+    assert mgb.hw_model() == Model.Mgb
+    assert mgb.cpu.a == 0xFFu8
+    assert mgb.cpu.f == 0xB0u8
+    assert mgb.cpu.c == 0x13u8
+    assert mgb.cpu.e == 0xD8u8
+    assert mgb.read8(0xFF04u16) == 0xABu8
+    assert mgb.read8(0xFF00u16) == 0xCFu8
+    let sgb = blank_gb()
+    sgb.rom[0x14Eu64] = 0x34u8
+    sgb.rom[0x14Fu64] = 0x12u8
+    sgb.set_model(Model.Sgb)
+    assert sgb.hw_model() == Model.Sgb
+    assert sgb.cpu.a == 0x01u8
+    assert sgb.cpu.f == 0x00u8
+    assert sgb.cpu.c == 0x14u8
+    assert sgb.cpu.h == 0xC0u8
+    assert sgb.cpu.l == 0x60u8
+    assert sgb.read8(0xFF04u16) == 0xD8u8
+    assert sgb.read8(0xFF00u16) == 0xFFu8
+    assert (sgb.read8(0xFF26u16) & 0x0Fu8) == 0u8
+    assert sgb.sys_counter == 0xD85Cu64
+    let sgb2 = blank_gb()
+    sgb2.set_model(Model.Sgb2)
+    assert sgb2.hw_model() == Model.Sgb2
+    assert sgb2.cpu.a == 0xFFu8
+    assert sgb2.cpu.f == 0x00u8
+    assert sgb2.cpu.c == 0x14u8
+    assert sgb2.cpu.h == 0xC0u8
+    assert sgb2.cpu.l == 0x60u8
+    // SGB/SGB2 boot time depends on the cartridge header (global checksum).
+    sgb.rom[0x14Eu64] = 0x96u8
+    sgb.rom[0x14Fu64] = 0xA7u8
+    sgb.set_model(Model.Sgb)
+    assert sgb.sys_counter == 0xD844u64
+    assert sgb.sys_counter != 0xD85Cu64
+}
+
 test "cgb header detection and boot registers" {
     let g = blank_cgb()
     assert g.is_cgb()

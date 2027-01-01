@@ -10,6 +10,10 @@ pub const FB_LEN: u64 = 23040u64
 @derive(Copy, Eq)
 pub enum Mbc { None, Mbc1, Mbc2, Mbc3, Mbc5 }
 
+/// Hardware model. The boot values at PC=0x0100 depend on the model.
+@derive(Copy, Eq)
+pub enum Model { Dmg, Dmg0, Mgb, Sgb, Sgb2, Cgb }
+
 @derive(Copy)
 pub struct Cpu {
     pub a: u8 = 0u8
@@ -51,6 +55,7 @@ pub struct Gb {
     pub title: str = ""
     pub cgb: bool = false
     pub cart_cgb: bool = false
+    pub model: Model = .Dmg
 
     // ---- memory ----
     vram: [u8; 16384] = [0u8; 16384]
@@ -251,6 +256,7 @@ fn Gb.init_header(mut g: Gb) {
     let cgb_flag = g.rom[0x143u64]
     g.cgb = cgb_flag == 0x80u8 || cgb_flag == 0xC0u8
     g.cart_cgb = g.cgb
+    g.model = if g.cgb { .Cgb } else { .Dmg }
     let ctype = g.rom[0x147u64]
     g.mbc = match ctype {
         0x01u8 | 0x02u8 | 0x03u8 => .Mbc1
@@ -297,13 +303,85 @@ fn Gb.init_header(mut g: Gb) {
     g.reset_regs()
 }
 
+fn count_zeros8(v: u8) -> u32 {
+    let n = 0u32
+    let i = 0u32
+    while i < 8u32 {
+        if ((v >> i.to_u8()) & 1u8) == 0u8 { n += 1u32 }
+        i += 1u32
+    }
+    n
+}
+
+fn sgb_polled_ly(t: u32) -> u32 {
+    ((t + 18u32) / 456u32) % 154u32
+}
+
+/// Time from LCD enable to cartridge hand-off on SGB/SGB2, from the header
+/// packet transfer timing of the boot ROM (see docs/hardware notes in README).
+@overflow(wrap)
+fn Gb.sgb_boot_elapsed(g: Gb) -> u32 {
+    let t = 20u32
+    let pn = 0u32
+    while pn < 6u32 {
+        let cmd = (0xF1u32 + 2u32 * pn).to_u8()
+        let rb = count_zeros8(cmd)
+        let checksum = 0u8
+        let first = 0x104u32 + pn * 14u32
+        let j = 0u32
+        while j < 14u32 {
+            let a = first + j
+            let b: u8 = if a <= 0x14Fu32 && a < g.rom.len().to_u32() { g.rom[a.to_u64()] } else if a <= 0x14Fu32 { 0xFFu8 } else { 0x00u8 }
+            checksum = checksum.wrapping_add(b)
+            rb += count_zeros8(b)
+            j += 1u32
+        }
+        rb += count_zeros8(checksum)
+        t += 2585u32 * 4u32 + rb * 4u32
+        let w = 0u32
+        while w < 4u32 {
+            while sgb_polled_ly(t) != 0x90u32 { t += 32u32 }
+            t += 1036u32 * 4u32
+            w += 1u32
+        }
+        t += 40u32 - 4u32
+        pn += 1u32
+    }
+    t + 19u32 * 4u32 - 4u32
+}
+
+@overflow(wrap)
+fn Gb.sgb_boot_counter(g: Gb) -> u64 {
+    let t = g.sgb_boot_elapsed()
+    (0x2204u32.wrapping_add(t) & 0xFFFFu32).to_u64()
+}
+
+fn Gb.boot_raster(mut g: Gb, ly: u8, dot: u16) {
+    g.ly = ly
+    g.ppu_dots = dot
+    let mode: u8 = if ly >= 144u8 { 1u8 } else if dot < 80u16 { 2u8 } else if dot < 252u16 { 3u8 } else { 0u8 }
+    g.ppu_mode = mode
+    g.stat_mode = mode
+    g.stat_lyc = ly == g.lyc
+}
+
 fn Gb.reset_regs(mut g: Gb) {
-    if g.cgb {
+    let model = g.model
+    let sgb_counter = if model == .Sgb || model == .Sgb2 { g.sgb_boot_counter() } else { 0u64 }
+    if model == .Cgb {
+        g.cgb = true
         g.cpu = Cpu { a: 0x11u8, f: 0x80u8, b: 0x00u8, c: 0x00u8, d: 0xFFu8, e: 0x56u8, h: 0x00u8, l: 0x0Du8, sp: 0xFFFEu16, pc: 0x0100u16 }
     } else {
-        g.cpu = Cpu { a: 0x01u8, f: 0xB0u8, b: 0x00u8, c: 0x13u8, d: 0x00u8, e: 0xD8u8, h: 0x01u8, l: 0x4Du8, sp: 0xFFFEu16, pc: 0x0100u16 }
+        g.cgb = false
+        g.cpu = match model {
+            .Dmg0 => Cpu { a: 0x01u8, f: 0x00u8, b: 0xFFu8, c: 0x13u8, d: 0x00u8, e: 0xC1u8, h: 0x84u8, l: 0x03u8, sp: 0xFFFEu16, pc: 0x0100u16 }
+            .Mgb => Cpu { a: 0xFFu8, f: 0xB0u8, b: 0x00u8, c: 0x13u8, d: 0x00u8, e: 0xD8u8, h: 0x01u8, l: 0x4Du8, sp: 0xFFFEu16, pc: 0x0100u16 }
+            .Sgb => Cpu { a: 0x01u8, f: 0x00u8, b: 0x00u8, c: 0x14u8, d: 0x00u8, e: 0x00u8, h: 0xC0u8, l: 0x60u8, sp: 0xFFFEu16, pc: 0x0100u16 }
+            .Sgb2 => Cpu { a: 0xFFu8, f: 0x00u8, b: 0x00u8, c: 0x14u8, d: 0x00u8, e: 0x00u8, h: 0xC0u8, l: 0x60u8, sp: 0xFFFEu16, pc: 0x0100u16 }
+            _ => Cpu { a: 0x01u8, f: 0xB0u8, b: 0x00u8, c: 0x13u8, d: 0x00u8, e: 0xD8u8, h: 0x01u8, l: 0x4Du8, sp: 0xFFFEu16, pc: 0x0100u16 }
+        }
     }
-    g.sys_counter = if g.cgb { 0u64 } else { 43979u64 }
+    g.sys_counter = if model == .Cgb { 0u64 } else if model == .Dmg0 { 0x182Cu64 } else if model == .Sgb || model == .Sgb2 { sgb_counter } else { 43979u64 }
     g.cpu_ticking = false
     g.cpu_m_used = 0u32
     g.tima = 0u8
@@ -313,7 +391,7 @@ fn Gb.reset_regs(mut g: Gb) {
     g.tima_reload = 0u8
     g.if_reg = 0x01u8
     g.ie_reg = 0u8
-    g.joyp_select = 0x00u8
+    g.joyp_select = if model == .Sgb || model == .Sgb2 { 0x30u8 } else { 0x00u8 }
     g.buttons = 0u8
     g.serial_data = 0u8
     g.serial_ctrl = 0u8
@@ -377,12 +455,20 @@ fn Gb.reset_regs(mut g: Gb) {
     }
     g.apu_on = true
     g.apu_reset()
+    if model == .Sgb || model == .Sgb2 { g.a1_on = false }
+    if model == .Dmg0 {
+        g.boot_raster(145u8, 174u16)
+    } else if model == .Sgb || model == .Sgb2 {
+        let total = g.sgb_boot_elapsed() + 4u32
+        let ly = ((total / 456u32) % 154u32).to_u8()
+        g.boot_raster(ly, (total % 456u32).to_u16())
+    }
 }
 
 /// Switch a CGB-flagged cartridge to DMG mode (for DMG-only test ROMs).
 pub fn Gb.force_dmg(mut g: Gb) {
     if !g.cgb { return }
-    g.cgb = false
+    g.model = .Dmg
     g.reset_regs()
 }
 
@@ -394,8 +480,20 @@ pub fn Gb.can_toggle_model(g: Gb) -> bool {
 /// Toggle CGB-compatible cartridges between DMG and CGB mode (resets the console).
 pub fn Gb.toggle_model(mut g: Gb) {
     if !g.cart_cgb { return }
-    g.cgb = !g.cgb
+    g.model = if g.model == .Cgb { .Dmg } else { .Cgb }
     g.reset()
+}
+
+/// Select the hardware model and reset to its post-boot state.
+pub fn Gb.set_model(mut g: Gb, model: Model) {
+    g.model = model
+    g.reset()
+}
+
+
+/// Current hardware model.
+pub fn Gb.hw_model(g: Gb) -> Model {
+    g.model
 }
 
 /// True when serial transfers use the local link cable channel.

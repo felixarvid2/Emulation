@@ -73,6 +73,8 @@ blood build bloodboy.app --cdylib --target wasm32-unknown-unknown -o web/surface
 
 # CLI
 blood build bloodboy.cli.main -o bloodboy-cli
+# Välj modell för startvärden (standard: dmg)
+bloodboy-cli --model dmg0|mgb|sgb|sgb2|dmg|cgb <rom.gb> [max_frames] [screenshot.ppm]
 
 # Kontroller
 blood check
@@ -88,15 +90,15 @@ CI i `.github/workflows/ci.yml` kör JavaScript‑syntaxkontroll, `blood check` 
 
 Kört i den här miljön (Blood 0.0.29):
 
-- `blood test --engine vm`: **39 enhetstester**, alla gröna. De täcker CPU, PPU (inkl. mode 3‑längd, STAT och LCD‑påslagning), timer (inkl. DIV/TAC‑kanter och omladdning), OAM‑DMA‑fördröjning och lås, DMG:s OAM‑bugg (skrivning, läsning och avstängd i CGB), MBC, APU (alla fyra kanalerna och stereo‑panorering), EI;HALT, serial/länkkabel (byte‑utbyte master/slave), modellväxling för CGB‑patroner, CGB (detektering, VRAM/WRAM‑bankar, palett‑RAM, dubbel hastighet, CGB‑PPU, HDMA/GDMA), MBC3‑RTC (tick, latch, överrullning, halt, spara/ladda och offline‑sekunder) samt batterispar‑API, snabbsparning (spara, ändra, läs tillbaka, avvisa trunkerad data) och PWA‑oberoende kärnlogik.
+- `blood test --engine vm`: **40 enhetstester**, alla gröna. De täcker CPU, PPU (inkl. mode 3‑längd, STAT och LCD‑påslagning), timer (inkl. DIV/TAC‑kanter och omladdning), OAM‑DMA‑fördröjning och lås, DMG:s OAM‑bugg (skrivning, läsning och avstängd i CGB), MBC, APU (alla fyra kanalerna och stereo‑panorering), EI;HALT, serial/länkkabel (byte‑utbyte master/slave), modellväxling för CGB‑patroner, modellstartvärden för DMG0/MGB/SGB/SGB2 (register, DIV, JOYP, NR52 och SGB:s rubrikberoende DIV), CGB (detektering, VRAM/WRAM‑bankar, palett‑RAM, dubbel hastighet, CGB‑PPU, HDMA/GDMA), MBC3‑RTC (tick, latch, överrullning, halt, spara/ladda och offline‑sekunder) samt batterispar‑API, snabbsparning (spara, ändra, läs tillbaka, avvisa trunkerad data) och PWA‑oberoende kärnlogik.
 - Blargg `cpu_instrs.gb`: alla 11 deltester + `Passed`.
 - Blargg `instr_timing.gb`: `Passed`.
 - Blargg `mem_timing.gb`: alla tre deltester + `Passed`.
 - Blargg `halt_bug.gb`: `Passed`.
 - Blargg `dmg_sound`: **12 av 12** tester visar `Passed` (01 registers, 02 len ctr, 03 trigger, 04 sweep, 05 sweep details, 06 overflow on trigger, 07 len sweep period sync, 08 len ctr during power, 09 wave read while on, 10 wave trigger while on, 11 regs after power, 12 wave write while on).
 - Blargg `oam_bug` (körd med `--dmg`): samlings‑ROM:en `oam_bug.gb` visar `01:ok` till `08:ok` och `Passed`. Enskilda ROM visar `Passed` för 1–6 och 8; `7-timing_effect` ensam skriver över sin egen 8 KiB‑kassett‑RAM och blir vit (samma beteende som på hårdvara och i SameBoy), men delprov 7 ger `07:ok` i samlings‑ROM:en.
-- Mooneye acceptanstester (75 ROM:ar i denna miljö): **66 passerar, 9 fel**. Alla 13 `timer`‑tester (inkl. `tima_write_reloading`), alla fem OAM‑DMA‑testerna, PPU‑timinggruppen (`hblank_ly_scx_timing-GS`, `intr_2_mode0_timing`, `intr_2_mode0_timing_sprites`, `intr_2_mode3_timing`, `intr_2_oam_ok_timing`, `lcdon_timing-GS`, `lcdon_write_timing-GS`, `stat_lyc_onoff`, `vblank_stat_intr-GS`), `ei_sequence`, `interrupts__ie_push`, `serial/boot_sclk_align-dmgABCmgb`, `boot_div-dmgABCmgb`, `boot_hwio-dmgABCmgb`, `boot_regs-dmgABC` och övriga DMG ABC‑CPU‑/timingtester passerar. De 9 kvarvarande felen är modellspecifika startvärden: `boot_div-S`, `boot_div2-S`, `boot_div-dmg0`, `boot_hwio-S`, `boot_hwio-dmg0`, `boot_regs-dmg0`, `boot_regs-mgb`, `boot_regs-sgb` och `boot_regs-sgb2`.
-- `scripts/check.sh`: `blood check`, alla 39 enhetstester, CLI‑bygge, WASM‑bygge, `mem_timing.gb`, `instr_timing.gb`, `cpu_instrs.gb`, `oam_bug.gb` och båda acid2‑ROM:erna passerar.
+- Mooneye acceptanstester (75 ROM:ar i denna miljö): **75 passerar, 0 fel** när varje ROM körs på rätt modell (`--model dmg0|mgb|sgb|sgb2|dmg`). Alla 13 `timer`‑tester (inkl. `tima_write_reloading`), alla fem OAM‑DMA‑testerna, PPU‑timinggruppen (`hblank_ly_scx_timing-GS`, `intr_2_mode0_timing`, `intr_2_mode0_timing_sprites`, `intr_2_mode3_timing`, `intr_2_oam_ok_timing`, `lcdon_timing-GS`, `lcdon_write_timing-GS`, `stat_lyc_onoff`, `vblank_stat_intr-GS`), `ei_sequence`, `interrupts__ie_push`, `serial/boot_sclk_align-dmgABCmgb` och alla `boot_*`‑tester passerar, inklusive de modellspecifika `boot_div-S`, `boot_div2-S`, `boot_div-dmg0`, `boot_hwio-S`, `boot_hwio-dmg0`, `boot_regs-dmg0`, `boot_regs-mgb`, `boot_regs-sgb` och `boot_regs-sgb2`.
+- `scripts/check.sh`: `blood check`, alla 40 enhetstester, CLI‑bygge, WASM‑bygge, `mem_timing.gb`, `instr_timing.gb`, `cpu_instrs.gb`, `oam_bug.gb` och båda acid2‑ROM:erna passerar.
 - `dmg-acid2.gb`: 0 pixelfel av 23040 mot referensbilden.
 - `cgb-acid2.gbc`: 0 pixelfel av 23040 mot referensbilden.
 - `tobu.gb` (Tobu Tobu Girl), `2048.gb` och µCity (`ucity.gbc`, CGB, MBC5): startar, ritar och spelar i CLI och webbläsaren.
@@ -116,7 +118,7 @@ Kört i den här miljön (Blood 0.0.29):
 
 - Batterisparfiler och snabbsparningar i webbläsaren ligger i `localStorage` och följer därför webbläsaren och enheten; de synkas inte mellan enheter. Snabbsparningen innehåller inte ROM‑bilden (samma ROM måste vara laddad).
 - Blargg `oam_bug`‑ROM:erna har CGB‑flagga `0x80`; i CGB‑läge finns ingen OAM‑bugg på hårdvaran, så kör dem med `--dmg` för att testa DMG‑beteendet. Enskilda `7-timing_effect` skriver ut mer än 8 KiB och kraschar på samma sätt som på hårdvara; använd samlings‑ROM:en för delprov 7.
-- Startvärden för DMG0, MGB, SGB, SGB2 och andra modeller än DMG ABC kan inte väljas ännu. Därför återstår 9 modellspecifika Mooneye‑tester; alla DMG ABC‑tester och de delade `dmgABCmgb`‑testerna passerar.
+- Val av modell (DMG ABC, DMG0, MGB, SGB, SGB2) görs i kärnan med `Gb.set_model` och i CLI med `--model`. Webb‑UI:t växlar fortfarande bara mellan DMG och CGB (**MODE**). SGB/SGB2‑modellerna ger bara DMG‑kompatibla startvärden och SGB:s rubrikberoende DIV; någon SGB‑värd (SNES‑BIOS, ljud, ram) finns inte.
 - APU:n klarar alla `dmg_sound`‑tester och alla fyra kanalerna är kontrollerade, men ljudet är inte lyssnat på av en människa i denna miljö.
 - Den inbyggda `web/`‑värden är Bloods `ui.web`‑host med Canvas 2D (WebGPU är avstängt så förhandsvisning fungerar utan GPU). Desktopfönster med native wgpu är inte byggt här eftersom wgpu‑native och Wayland/XCB‑paket saknas i miljön.
 - CGB‑läget saknar infraröd port, SGB saknas helt, och CGB‑starttillståndet sätts direkt i stället för via en boot‑ROM.
